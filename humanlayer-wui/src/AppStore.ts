@@ -138,6 +138,27 @@ interface StoreState {
     claudeVersionError?: string
   }>
 
+  /* Gemini Configuration */
+  geminiConfig: {
+    geminiPath: string
+    geminiDetectedPath?: string
+    geminiAvailable: boolean
+    geminiVersion?: string
+    geminiVersionError?: string
+  } | null
+  fetchGeminiConfig: () => Promise<{
+    geminiPath: string
+    geminiDetectedPath?: string
+    geminiAvailable: boolean
+    geminiVersion?: string
+    geminiVersionError?: string
+  } | null>
+  updateGeminiPath: (path: string) => Promise<{
+    geminiPath: string
+    geminiDetectedPath?: string
+    geminiAvailable: boolean
+  }>
+
   /* Response Editor */
   responseEditor: Editor | null
   isResponseEditorEmpty: boolean
@@ -178,6 +199,7 @@ export const useStore = create<StoreState>((set, get) => {
     isRefreshing: false,
     activeSessionDetail: null,
     claudeConfig: null,
+    geminiConfig: null,
     responseEditor: null,
     isResponseEditorEmpty: true,
     initSessions: (sessions: Session[]) => set({ sessions }),
@@ -1132,6 +1154,53 @@ export const useStore = create<StoreState>((set, get) => {
       } catch (error) {
         logger.error('Failed to update Claude path:', error)
         throw error // Keep throwing for UI error handling
+      }
+    },
+
+    fetchGeminiConfig: async () => {
+      try {
+        const [configResponse, healthResponse] = await Promise.all([
+          daemonClient.getConfig(),
+          daemonClient.health(),
+        ])
+
+        const geminiVersion = (healthResponse.dependencies as any)?.gemini?.version as
+          | string
+          | undefined
+        const geminiVersionError = (healthResponse.dependencies as any)?.gemini?.versionError as
+          | string
+          | undefined
+
+        const config = {
+          geminiPath: configResponse.geminiPath || '',
+          geminiDetectedPath: configResponse.geminiDetectedPath,
+          geminiAvailable: configResponse.geminiAvailable ?? false,
+          geminiVersion,
+          geminiVersionError,
+        }
+
+        set({ geminiConfig: config })
+        return config
+      } catch (error) {
+        logger.error('Failed to fetch Gemini config:', error)
+        return null
+      }
+    },
+    updateGeminiPath: async (path: string) => {
+      try {
+        const configResponse = await daemonClient.updateConfig({ geminiPath: path })
+
+        const config = {
+          geminiPath: configResponse.geminiPath || '',
+          geminiDetectedPath: configResponse.geminiDetectedPath,
+          geminiAvailable: configResponse.geminiAvailable ?? false,
+        }
+
+        set({ geminiConfig: config })
+        return config
+      } catch (error) {
+        logger.error('Failed to update Gemini path:', error)
+        throw error
       }
     },
 

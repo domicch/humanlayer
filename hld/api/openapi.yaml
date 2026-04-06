@@ -1400,6 +1400,11 @@ components:
         proxy_api_key:
           type: string
           description: API key for proxy authentication
+        provider:
+          type: string
+          enum: [claude, gemini]
+          description: Coding agent provider to use for this session (default "claude")
+          default: claude
         draft:
           type: boolean
           description: Create session in draft state without launching Claude
@@ -1955,6 +1960,11 @@ components:
           nullable: true
           description: Path to Claude binary (empty string for auto-detection)
           example: "/usr/local/bin/claude"
+        gemini_path:
+          type: string
+          nullable: true
+          description: Path to Gemini CLI binary (empty string for auto-detection)
+          example: "/usr/local/bin/gemini"
 
     ConfigResponse:
       type: object
@@ -1971,6 +1981,15 @@ components:
         claude_available:
           type: boolean
           description: Whether Claude is available at the configured path
+        gemini_path:
+          type: string
+          description: Currently configured Gemini CLI path
+        gemini_detected_path:
+          type: string
+          description: Automatically detected Gemini CLI path (may differ from configured)
+        gemini_available:
+          type: boolean
+          description: Whether the Gemini CLI binary is available
 
     UserSettings:
       type: object

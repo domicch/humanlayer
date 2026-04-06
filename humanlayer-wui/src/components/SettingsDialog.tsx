@@ -30,25 +30,32 @@ export function SettingsDialog({ open, onOpenChange, onConfigUpdate }: SettingsD
   const claudeConfig = useStore(state => state.claudeConfig)
   const fetchClaudeConfig = useStore(state => state.fetchClaudeConfig)
   const updateClaudePath = useStore(state => state.updateClaudePath)
+  const geminiConfig = useStore(state => state.geminiConfig)
+  const fetchGeminiConfig = useStore(state => state.fetchGeminiConfig)
+  const updateGeminiPath = useStore(state => state.updateGeminiPath)
   const { trackEvent } = usePostHogTracking()
   const [saving, setSaving] = useState(false)
   const [claudePath, setClaudePath] = useState('')
   const [isUpdatingPath, setIsUpdatingPath] = useState(false)
   const [showClaudePathInput, setShowClaudePathInput] = useState(false)
+  const [geminiPath, setGeminiPath] = useState('')
+  const [isUpdatingGeminiPath, setIsUpdatingGeminiPath] = useState(false)
+  const [showGeminiPathInput, setShowGeminiPathInput] = useState(false)
 
   // Log-related state
   const [logPath, setLogPath] = useState<string>('')
   const [logLineCount, setLogLineCount] = useState<string>('500')
   const [copyingLogs, setCopyingLogs] = useState(false)
 
-  // Fetch Claude config when dialog opens
+  // Fetch Claude and Gemini config when dialog opens
   useEffect(() => {
     if (open) {
       fetchClaudeConfig()
+      fetchGeminiConfig()
       // Track settings opened event
       trackEvent(POSTHOG_EVENTS.SETTINGS_OPENED, {})
     }
-  }, [open, fetchClaudeConfig, trackEvent])
+  }, [open, fetchClaudeConfig, fetchGeminiConfig, trackEvent])
 
   // Update local state when Claude config changes
   useEffect(() => {
@@ -58,6 +65,14 @@ export function SettingsDialog({ open, onOpenChange, onConfigUpdate }: SettingsD
       setClaudePath(pathToUse)
     }
   }, [claudeConfig])
+
+  // Update local state when Gemini config changes
+  useEffect(() => {
+    if (geminiConfig) {
+      const pathToUse = geminiConfig.geminiPath || geminiConfig.geminiDetectedPath || ''
+      setGeminiPath(pathToUse)
+    }
+  }, [geminiConfig])
 
   // Fetch log path when dialog opens
   useEffect(() => {
@@ -200,6 +215,65 @@ export function SettingsDialog({ open, onOpenChange, onConfigUpdate }: SettingsD
       })
     } finally {
       setIsUpdatingPath(false)
+    }
+  }
+
+  const handleGeminiPathUpdate = async () => {
+    try {
+      setIsUpdatingGeminiPath(true)
+      const updateResponse = await updateGeminiPath(geminiPath)
+
+      if (onConfigUpdate) {
+        await onConfigUpdate()
+      }
+
+      if (updateResponse?.geminiAvailable) {
+        toast.success('Gemini Path Updated', {
+          description: 'Gemini CLI binary was found at the specified path.',
+        })
+      } else {
+        toast.warning('Gemini Path Updated', {
+          description: 'Path was updated but Gemini CLI binary was not found at this location.',
+        })
+      }
+    } catch (error) {
+      logger.error('Failed to update Gemini path:', error)
+      toast.error('Failed to Update Gemini Path', {
+        description: 'Could not update the Gemini path. Please try again.',
+      })
+    } finally {
+      setIsUpdatingGeminiPath(false)
+    }
+  }
+
+  const handleGeminiAutoDetect = async () => {
+    try {
+      setIsUpdatingGeminiPath(true)
+      const updateResponse = await updateGeminiPath('')
+
+      if (onConfigUpdate) {
+        await onConfigUpdate()
+      }
+
+      const detectedPath = updateResponse?.geminiDetectedPath || updateResponse?.geminiPath
+
+      if (detectedPath && updateResponse?.geminiAvailable) {
+        toast.success('Gemini Auto-Detection Complete', {
+          description: `Gemini CLI binary found at: ${detectedPath}`,
+        })
+      } else {
+        toast.warning('Gemini Not Found', {
+          description:
+            'Could not auto-detect Gemini CLI binary. Please specify the path manually.',
+        })
+      }
+    } catch (error) {
+      logger.error('Failed to auto-detect Gemini:', error)
+      toast.error('Auto-Detection Failed', {
+        description: 'Could not auto-detect Gemini path. Please try again.',
+      })
+    } finally {
+      setIsUpdatingGeminiPath(false)
     }
   }
 
@@ -416,6 +490,141 @@ export function SettingsDialog({ open, onOpenChange, onConfigUpdate }: SettingsD
                       Claude is not available. Install Claude CLI from{' '}
                       <a href="https://claude.ai/code" className="underline" target="_blank">
                         claude.ai/code
+                      </a>
+                    </>
+                  )}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="gemini-path" className="text-sm font-medium">
+                Gemini CLI Binary Path
+              </Label>
+              {!showGeminiPathInput ? (
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    {geminiConfig?.geminiAvailable ? (
+                      <CheckCircle2 className="h-4 w-4 text-green-500" />
+                    ) : (
+                      <XCircle className="h-4 w-4 text-destructive" />
+                    )}
+                    <div className="flex flex-col">
+                      <span
+                        className={
+                          geminiConfig?.geminiAvailable
+                            ? 'text-sm text-muted-foreground'
+                            : 'text-sm text-destructive'
+                        }
+                      >
+                        {geminiConfig?.geminiAvailable ? (
+                          <>
+                            Gemini CLI {geminiConfig.geminiPath ? 'configured' : 'detected'} at:{' '}
+                            <code className="text-xs bg-muted px-1 py-0.5 rounded">
+                              {geminiConfig.geminiPath || geminiConfig.geminiDetectedPath}
+                            </code>
+                          </>
+                        ) : geminiConfig?.geminiPath ? (
+                          <>
+                            Gemini CLI not found at configured path:{' '}
+                            <code className="text-xs bg-muted px-1 py-0.5 rounded">
+                              {geminiConfig.geminiPath}
+                            </code>
+                          </>
+                        ) : (
+                          'Gemini CLI could not be auto-detected'
+                        )}
+                      </span>
+                      {geminiConfig?.geminiAvailable && geminiConfig.geminiVersion && (
+                        <span className="text-xs text-muted-foreground">
+                          Version:{' '}
+                          <code className="bg-muted px-1 py-0.5 rounded">
+                            {geminiConfig.geminiVersion}
+                          </code>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 w-6 p-0"
+                      onClick={() => setShowGeminiPathInput(!showGeminiPathInput)}
+                      title="Edit Gemini path"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </Button>
+                    <Button
+                      onClick={handleGeminiAutoDetect}
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 w-6 p-0"
+                      disabled={isUpdatingGeminiPath}
+                      title="Auto-detect Gemini CLI binary"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <Input
+                      id="gemini-path"
+                      placeholder="/usr/local/bin/gemini or leave empty for auto-detect"
+                      value={geminiPath}
+                      onChange={e => setGeminiPath(e.target.value)}
+                      disabled={isUpdatingGeminiPath}
+                      className="flex-1"
+                    />
+                    <Button
+                      onClick={() => {
+                        handleGeminiPathUpdate()
+                        setShowGeminiPathInput(false)
+                      }}
+                      size="sm"
+                      disabled={isUpdatingGeminiPath}
+                    >
+                      Save
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setShowGeminiPathInput(false)
+                        if (geminiConfig) {
+                          setGeminiPath(
+                            geminiConfig.geminiPath || geminiConfig.geminiDetectedPath || '',
+                          )
+                        }
+                      }}
+                      disabled={isUpdatingGeminiPath}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Specify the path to the Gemini CLI binary or leave empty for auto-detection
+                  </p>
+                </div>
+              )}
+              {geminiConfig && !geminiConfig.geminiAvailable && (
+                <p className="text-xs text-amber-500">
+                  {geminiConfig?.geminiPath ? (
+                    <>
+                      Please check the configured path or use auto-detect to find Gemini CLI
+                      automatically.
+                    </>
+                  ) : (
+                    <>
+                      Gemini CLI is not installed. Install from{' '}
+                      <a
+                        href="https://github.com/google-gemini/gemini-cli"
+                        className="underline"
+                        target="_blank"
+                      >
+                        github.com/google-gemini/gemini-cli
                       </a>
                     </>
                   )}

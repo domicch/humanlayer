@@ -73,6 +73,7 @@ type Info struct {
 type LaunchSessionConfig struct {
 	claudecode.SessionConfig
 	// Daemon-level settings that don't get passed to Claude Code
+	Provider                          string // "claude" (default) | "gemini"
 	Title                             string // Session title (optional)
 	AutoAcceptEdits                   bool   // Auto-accept edit tools
 	DangerouslySkipPermissions        bool   // Whether to auto-approve all tools
@@ -157,6 +158,21 @@ type SessionManager interface {
 
 	// GetClaudeVersion returns the Claude binary version if available
 	GetClaudeVersion() (string, error)
+
+	// UpdateGeminiPath updates the Gemini binary path at runtime
+	UpdateGeminiPath(path string)
+
+	// GetGeminiPath returns the current Gemini path
+	GetGeminiPath() string
+
+	// IsGeminiAvailable checks if Gemini CLI is available
+	IsGeminiAvailable() bool
+
+	// GetGeminiBinaryPath returns the actual path to the Gemini binary if available
+	GetGeminiBinaryPath() string
+
+	// GetGeminiVersion returns the Gemini binary version if available
+	GetGeminiVersion() (string, error)
 }
 
 // ReadToolResult represents the JSON structure of a Read tool result

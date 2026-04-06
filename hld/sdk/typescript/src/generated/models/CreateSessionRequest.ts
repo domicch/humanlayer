@@ -165,6 +165,12 @@ export interface CreateSessionRequest {
      * @memberof CreateSessionRequest
      */
     createDirectoryIfNotExists?: boolean;
+    /**
+     * Coding agent provider to use for this session ("claude" or "gemini")
+     * @type {string}
+     * @memberof CreateSessionRequest
+     */
+    provider?: string;
 }
 
 
@@ -220,6 +226,7 @@ export function CreateSessionRequestFromJSONTyped(json: any, ignoreDiscriminator
         'proxyApiKey': json['proxy_api_key'] == null ? undefined : json['proxy_api_key'],
         'draft': json['draft'] == null ? undefined : json['draft'],
         'createDirectoryIfNotExists': json['createDirectoryIfNotExists'] == null ? undefined : json['createDirectoryIfNotExists'],
+        'provider': json['provider'] == null ? undefined : json['provider'],
     };
 }
 
@@ -257,6 +264,7 @@ export function CreateSessionRequestToJSONTyped(value?: CreateSessionRequest | n
         'proxy_api_key': value['proxyApiKey'],
         'draft': value['draft'],
         'createDirectoryIfNotExists': value['createDirectoryIfNotExists'],
+        'provider': value['provider'],
     };
 }
 

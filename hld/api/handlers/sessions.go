@@ -247,6 +247,11 @@ func (h *SessionHandlers) CreateSession(ctx context.Context, req api.CreateSessi
 		config.CreateDirectoryIfNotExists = true
 	}
 
+	// Set provider (default to "claude" if not specified)
+	if req.Body.Provider != nil && *req.Body.Provider != "" {
+		config.Provider = *req.Body.Provider
+	}
+
 	// Check for draft flag in request
 	isDraft := req.Body.Draft != nil && *req.Body.Draft
 
@@ -1484,14 +1489,25 @@ func (h *SessionHandlers) GetHealth(ctx context.Context, req api.GetHealthReques
 	return response, nil
 }
 
+// buildConfigResponse constructs a ConfigResponse with both Claude and Gemini info.
+func (h *SessionHandlers) buildConfigResponse() api.ConfigResponse {
+	claudeDetectedPath := h.sessionManager.GetClaudeBinaryPath()
+	geminiDetectedPath := h.sessionManager.GetGeminiBinaryPath()
+	geminiAvailable := h.sessionManager.IsGeminiAvailable()
+	geminiPath := h.sessionManager.GetGeminiPath()
+	return api.ConfigResponse{
+		ClaudePath:         h.sessionManager.GetClaudePath(),
+		ClaudeDetectedPath: &claudeDetectedPath,
+		ClaudeAvailable:    h.sessionManager.IsClaudeAvailable(),
+		GeminiPath:         &geminiPath,
+		GeminiDetectedPath: &geminiDetectedPath,
+		GeminiAvailable:    &geminiAvailable,
+	}
+}
+
 // GetConfig retrieves the current daemon configuration
 func (h *SessionHandlers) GetConfig(ctx context.Context, req api.GetConfigRequestObject) (api.GetConfigResponseObject, error) {
-	detectedPath := h.sessionManager.GetClaudeBinaryPath()
-	return api.GetConfig200JSONResponse{
-		ClaudePath:         h.sessionManager.GetClaudePath(),
-		ClaudeDetectedPath: &detectedPath,
-		ClaudeAvailable:    h.sessionManager.IsClaudeAvailable(),
-	}, nil
+	return api.GetConfig200JSONResponse(h.buildConfigResponse()), nil
 }
 
 // UpdateConfig updates daemon runtime configuration
@@ -1505,24 +1521,37 @@ func (h *SessionHandlers) UpdateConfig(ctx context.Context, req api.UpdateConfig
 			slog.Error("failed to persist Claude path", "error", err)
 			// Continue anyway - at least update in-memory
 		}
-
-		// Check if Claude is available at new path
-		available := h.sessionManager.IsClaudeAvailable()
-		detectedPath := h.sessionManager.GetClaudeBinaryPath()
-
-		return api.UpdateConfig200JSONResponse{
-			ClaudePath:         *req.Body.ClaudePath,
-			ClaudeDetectedPath: &detectedPath,
-			ClaudeAvailable:    available,
-		}, nil
 	}
 
-	detectedPath := h.sessionManager.GetClaudeBinaryPath()
-	return api.UpdateConfig200JSONResponse{
-		ClaudePath:         h.sessionManager.GetClaudePath(),
-		ClaudeDetectedPath: &detectedPath,
-		ClaudeAvailable:    h.sessionManager.IsClaudeAvailable(),
-	}, nil
+	if req.Body.GeminiPath != nil {
+		// Update session manager's Gemini path
+		h.sessionManager.UpdateGeminiPath(*req.Body.GeminiPath)
+
+		// Persist to config file for next startup
+		if err := h.persistGeminiPath(*req.Body.GeminiPath); err != nil {
+			slog.Error("failed to persist Gemini path", "error", err)
+			// Continue anyway - at least update in-memory
+		}
+	}
+
+	return api.UpdateConfig200JSONResponse(h.buildConfigResponse()), nil
+}
+
+// persistGeminiPath persists Gemini path to config file
+func (h *SessionHandlers) persistGeminiPath(path string) error {
+	if h.config == nil {
+		return fmt.Errorf("config not available")
+	}
+
+	h.config.GeminiPath = path
+
+	if err := config.Save(h.config); err != nil {
+		slog.Error("failed to persist Gemini path to config", "path", path, "error", err)
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+
+	slog.Info("persisted Gemini path to config", "path", path)
+	return nil
 }
 
 // persistClaudePath persists Claude path to config file

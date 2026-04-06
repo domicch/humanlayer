@@ -222,6 +222,15 @@ type ConfigResponse struct {
 
 	// ClaudePath Currently configured Claude path
 	ClaudePath string `json:"claude_path"`
+
+	// GeminiAvailable Whether the Gemini CLI binary is available
+	GeminiAvailable *bool `json:"gemini_available,omitempty"`
+
+	// GeminiDetectedPath Automatically detected Gemini CLI path (may differ from configured)
+	GeminiDetectedPath *string `json:"gemini_detected_path,omitempty"`
+
+	// GeminiPath Currently configured Gemini CLI path
+	GeminiPath *string `json:"gemini_path,omitempty"`
 }
 
 // ContinueSessionRequest defines model for ContinueSessionRequest.
@@ -410,6 +419,9 @@ type CreateSessionRequest struct {
 
 	// WorkingDir Working directory for the session
 	WorkingDir *string `json:"working_dir,omitempty"`
+
+	// Provider Coding agent provider to use for this session ("claude" or "gemini")
+	Provider *string `json:"provider,omitempty"`
 }
 
 // CreateSessionRequestModel Model to use for the session
@@ -824,6 +836,9 @@ type SnapshotsResponse struct {
 type UpdateConfigRequest struct {
 	// ClaudePath Path to Claude binary (empty string for auto-detection)
 	ClaudePath *string `json:"claude_path"`
+
+	// GeminiPath Path to Gemini CLI binary (empty string for auto-detection)
+	GeminiPath *string `json:"gemini_path,omitempty"`
 }
 
 // UpdateSessionRequest defines model for UpdateSessionRequest.

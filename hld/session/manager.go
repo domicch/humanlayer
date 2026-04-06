@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	claudecode "github.com/humanlayer/humanlayer/claudecode-go"
+	geminicli "github.com/humanlayer/humanlayer/geminicli-go"
 	"github.com/humanlayer/humanlayer/hld/bus"
 	hldconfig "github.com/humanlayer/humanlayer/hld/config"
 	"github.com/humanlayer/humanlayer/hld/store"
@@ -20,12 +21,16 @@ import (
 
 // Manager handles the lifecycle of Claude Code sessions
 type Manager struct {
-	activeProcesses    map[string]ClaudeSession // Maps session ID to active Claude process
+	activeProcesses    map[string]ClaudeSession        // Maps session ID to active Claude process
+	geminiProcesses    map[string]*geminicli.Session   // Maps session ID to active Gemini process
 	mu                 sync.RWMutex
-	client             *claudecode.Client // Can be nil if Claude not available
-	claudeClientErr    error              // Store initialization error
-	claudePath         string             // Configured Claude path
-	lastCheckedPath    string             // Last path we checked
+	client             *claudecode.Client  // Can be nil if Claude not available
+	claudeClientErr    error               // Store initialization error
+	claudePath         string              // Configured Claude path
+	lastCheckedPath    string              // Last path we checked
+	geminiClient       *geminicli.Client   // Can be nil if Gemini not available
+	geminiClientErr    error               // Gemini initialization error
+	geminiPath         string              // Configured Gemini path
 	eventBus           bus.EventBus
 	store              store.ConversationStore
 	approvalReconciler ApprovalReconciler
@@ -47,6 +52,7 @@ func NewManager(eventBus bus.EventBus, store store.ConversationStore, socketPath
 
 	m := &Manager{
 		activeProcesses: make(map[string]ClaudeSession),
+		geminiProcesses: make(map[string]*geminicli.Session),
 		eventBus:        eventBus,
 		store:           store,
 		socketPath:      socketPath,
@@ -57,6 +63,13 @@ func NewManager(eventBus bus.EventBus, store store.ConversationStore, socketPath
 	if m.claudeClientErr != nil {
 		logger.Warn("Claude binary not available at startup",
 			"error", m.claudeClientErr)
+	}
+
+	// Try to initialize Gemini client but don't fail if unavailable
+	m.initializeGeminiClient()
+	if m.geminiClientErr != nil {
+		logger.Warn("Gemini binary not available at startup",
+			"error", m.geminiClientErr)
 	}
 
 	return m, nil
@@ -72,10 +85,12 @@ func NewManagerWithConfig(eventBus bus.EventBus, store store.ConversationStore, 
 
 	m := &Manager{
 		activeProcesses: make(map[string]ClaudeSession),
+		geminiProcesses: make(map[string]*geminicli.Session),
 		eventBus:        eventBus,
 		store:           store,
 		socketPath:      socketPath,
 		claudePath:      cfg.ClaudePath, // Use configured Claude path
+		geminiPath:      cfg.GeminiPath, // Use configured Gemini path
 	}
 
 	// Try to initialize Claude client but don't fail if unavailable
@@ -84,6 +99,14 @@ func NewManagerWithConfig(eventBus bus.EventBus, store store.ConversationStore, 
 		logger.Warn("Claude binary not available at startup",
 			"error", m.claudeClientErr,
 			"configured_path", cfg.ClaudePath)
+	}
+
+	// Try to initialize Gemini client but don't fail if unavailable
+	m.initializeGeminiClient()
+	if m.geminiClientErr != nil {
+		logger.Warn("Gemini binary not available at startup",
+			"error", m.geminiClientErr,
+			"configured_path", cfg.GeminiPath)
 	}
 
 	return m, nil
@@ -177,9 +200,14 @@ func (m *Manager) getClaudeClient() (*claudecode.Client, error) {
 	return m.client, nil
 }
 
-// LaunchSession starts a new Claude Code session
+// LaunchSession starts a new coding agent session (Claude or Gemini)
 // TODO(0): Consider whether we need to support non-draft session creation directly in daemon post-implementation
 func (m *Manager) LaunchSession(ctx context.Context, config LaunchSessionConfig, isDraft bool) (*Session, error) {
+	// Dispatch to Gemini path
+	if config.Provider == "gemini" {
+		return m.launchGeminiSessionFull(ctx, config, isDraft)
+	}
+
 	// Get Claude client (will attempt initialization if needed)
 	client, err := m.getClaudeClient()
 	if err != nil {
@@ -1872,23 +1900,26 @@ func (m *Manager) ContinueSession(ctx context.Context, req ContinueSessionConfig
 	}, nil
 }
 
-// InterruptSession interrupts a running session
+// InterruptSession interrupts a running session (Claude or Gemini)
 func (m *Manager) InterruptSession(ctx context.Context, sessionID string) error {
-	// Hold lock to ensure session reference remains valid during interrupt
 	m.mu.Lock()
-	claudeSession, exists := m.activeProcesses[sessionID]
-	if !exists {
-		m.mu.Unlock()
+	claudeSession, claudeExists := m.activeProcesses[sessionID]
+	geminiSession, geminiExists := m.geminiProcesses[sessionID]
+	m.mu.Unlock()
+
+	if !claudeExists && !geminiExists {
 		return fmt.Errorf("session not found or not active")
 	}
 
-	// Keep the session in activeProcesses during interrupt to prevent race conditions
-	// It will be cleaned up in the monitorSession goroutine after interrupt completes
-	m.mu.Unlock()
-
-	// Interrupt the Claude session
-	if err := claudeSession.Interrupt(); err != nil {
-		return fmt.Errorf("failed to interrupt Claude session: %w", err)
+	// Interrupt whichever session type is active
+	if claudeExists {
+		if err := claudeSession.Interrupt(); err != nil {
+			return fmt.Errorf("failed to interrupt Claude session: %w", err)
+		}
+	} else if geminiExists {
+		if err := geminiSession.Interrupt(); err != nil {
+			return fmt.Errorf("failed to interrupt Gemini session: %w", err)
+		}
 	}
 
 	// Update database to show session is interrupting after interrupt
@@ -2343,33 +2374,28 @@ func (m *Manager) GetClaudeVersion() (string, error) {
 // StopAllSessions gracefully stops all active sessions with a timeout
 func (m *Manager) StopAllSessions(timeout time.Duration) error {
 	m.mu.RLock()
-	// Get snapshot of active sessions and their current status
-	activeSessionsToStop := make(map[string]ClaudeSession)
-	for id, session := range m.activeProcesses {
-		// Get session info to check status
+	// Collect all active session IDs (Claude + Gemini)
+	activeSessionIDs := make(map[string]struct{})
+	for id := range m.activeProcesses {
 		info, err := m.GetSessionInfo(id)
-		if err != nil {
-			slog.Warn("failed to get session info during shutdown", "session_id", id, "error", err)
-			// If we can't get info, assume it's active and try to stop it
-			activeSessionsToStop[id] = session
-			continue
+		if err != nil || info.Status == StatusRunning || info.Status == StatusWaitingInput || info.Status == StatusStarting {
+			activeSessionIDs[id] = struct{}{}
 		}
-
-		// Only interrupt sessions that are actually running or waiting for input
-		if info.Status == StatusRunning || info.Status == StatusWaitingInput || info.Status == StatusStarting {
-			activeSessionsToStop[id] = session
-		} else {
-			slog.Debug("skipping session with non-running status",
-				"session_id", id,
-				"status", info.Status)
+	}
+	for id := range m.geminiProcesses {
+		info, err := m.GetSessionInfo(id)
+		if err != nil || info.Status == StatusRunning || info.Status == StatusWaitingInput || info.Status == StatusStarting {
+			activeSessionIDs[id] = struct{}{}
 		}
 	}
 	m.mu.RUnlock()
 
-	if len(activeSessionsToStop) == 0 {
+	if len(activeSessionIDs) == 0 {
 		slog.Info("no active sessions to stop")
 		return nil
 	}
+
+	activeSessionsToStop := activeSessionIDs
 
 	slog.Info("stopping active sessions", "count", len(activeSessionsToStop))
 
@@ -2410,20 +2436,19 @@ func (m *Manager) StopAllSessions(timeout time.Duration) error {
 		select {
 		case <-ctx.Done():
 			m.mu.RLock()
-			remaining := len(m.activeProcesses)
+			remaining := len(m.activeProcesses) + len(m.geminiProcesses)
 			m.mu.RUnlock()
 			if remaining > 0 {
 				slog.Warn("timeout waiting for sessions to stop",
 					"remaining", remaining,
 					"timeout", timeout,
 					"elapsed", time.Since(startTime))
-				// Force kill remaining sessions
 				m.forceKillRemaining()
 			}
 			return ctx.Err()
 		case <-ticker.C:
 			m.mu.RLock()
-			remaining := len(m.activeProcesses)
+			remaining := len(m.activeProcesses) + len(m.geminiProcesses)
 			m.mu.RUnlock()
 			if remaining == 0 {
 				slog.Info("all sessions stopped successfully",
@@ -2434,15 +2459,24 @@ func (m *Manager) StopAllSessions(timeout time.Duration) error {
 	}
 }
 
-// forceKillRemaining forcefully terminates any remaining sessions
+// forceKillRemaining forcefully terminates any remaining sessions (Claude + Gemini)
 func (m *Manager) forceKillRemaining() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	for id, session := range m.activeProcesses {
-		slog.Warn("force killing session", "session_id", id)
+		slog.Warn("force killing Claude session", "session_id", id)
 		if err := session.Kill(); err != nil {
-			slog.Error("failed to force kill session",
+			slog.Error("failed to force kill Claude session",
+				"session_id", id,
+				"error", err)
+		}
+	}
+
+	for id, session := range m.geminiProcesses {
+		slog.Warn("force killing Gemini session", "session_id", id)
+		if err := session.Kill(); err != nil {
+			slog.Error("failed to force kill Gemini session",
 				"session_id", id,
 				"error", err)
 		}

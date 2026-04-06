@@ -14,7 +14,7 @@
 
 import { mapValues } from '../runtime';
 /**
- * 
+ *
  * @export
  * @interface ConfigResponse
  */
@@ -37,6 +37,24 @@ export interface ConfigResponse {
      * @memberof ConfigResponse
      */
     claudeAvailable: boolean;
+    /**
+     * Currently configured Gemini CLI path
+     * @type {string}
+     * @memberof ConfigResponse
+     */
+    geminiPath?: string;
+    /**
+     * Automatically detected Gemini CLI path (may differ from configured)
+     * @type {string}
+     * @memberof ConfigResponse
+     */
+    geminiDetectedPath?: string;
+    /**
+     * Whether the Gemini CLI binary is available
+     * @type {boolean}
+     * @memberof ConfigResponse
+     */
+    geminiAvailable?: boolean;
 }
 
 /**
@@ -61,6 +79,9 @@ export function ConfigResponseFromJSONTyped(json: any, ignoreDiscriminator: bool
         'claudePath': json['claude_path'],
         'claudeDetectedPath': json['claude_detected_path'] == null ? undefined : json['claude_detected_path'],
         'claudeAvailable': json['claude_available'],
+        'geminiPath': json['gemini_path'] == null ? undefined : json['gemini_path'],
+        'geminiDetectedPath': json['gemini_detected_path'] == null ? undefined : json['gemini_detected_path'],
+        'geminiAvailable': json['gemini_available'] == null ? undefined : json['gemini_available'],
     };
 }
 
@@ -78,6 +99,9 @@ export function ConfigResponseToJSONTyped(value?: ConfigResponse | null, ignoreD
         'claude_path': value['claudePath'],
         'claude_detected_path': value['claudeDetectedPath'],
         'claude_available': value['claudeAvailable'],
+        'gemini_path': value['geminiPath'],
+        'gemini_detected_path': value['geminiDetectedPath'],
+        'gemini_available': value['geminiAvailable'],
     };
 }
 

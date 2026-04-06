@@ -25,6 +25,12 @@ export interface UpdateConfigRequest {
      * @memberof UpdateConfigRequest
      */
     claudePath?: string;
+    /**
+     * Path to Gemini CLI binary (empty string for auto-detection)
+     * @type {string}
+     * @memberof UpdateConfigRequest
+     */
+    geminiPath?: string;
 }
 
 /**
@@ -45,6 +51,7 @@ export function UpdateConfigRequestFromJSONTyped(json: any, ignoreDiscriminator:
     return {
         
         'claudePath': json['claude_path'] == null ? undefined : json['claude_path'],
+        'geminiPath': json['gemini_path'] == null ? undefined : json['gemini_path'],
     };
 }
 
@@ -60,6 +67,7 @@ export function UpdateConfigRequestToJSONTyped(value?: UpdateConfigRequest | nul
     return {
         
         'claude_path': value['claudePath'],
+        'gemini_path': value['geminiPath'],
     };
 }
 

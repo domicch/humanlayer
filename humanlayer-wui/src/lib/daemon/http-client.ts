@@ -185,7 +185,7 @@ export class HTTPDaemonClient implements IDaemonClient {
         model = 'haiku'
       }
     }
-    // For OpenRouter and Baseten, pass model string as-is via proxyModelOverride
+    // For OpenRouter, Baseten, and Gemini: pass model string as-is (not mapped to enum)
 
     const additionalDirs =
       'additionalDirectories' in params
@@ -199,9 +199,11 @@ export class HTTPDaemonClient implements IDaemonClient {
       workingDir:
         'workingDir' in params ? params.workingDir : (params as LaunchSessionRequest).working_dir,
       model:
-        provider === 'openrouter' || provider === 'baseten'
+        provider === 'openrouter' || provider === 'baseten' || provider === 'gemini'
           ? undefined
           : (model as 'opus' | 'sonnet' | 'haiku' | undefined),
+      // Pass provider for Gemini sessions
+      ...(provider === 'gemini' && { provider: 'gemini', model: params.model || undefined }),
       mcpConfig: 'mcpConfig' in params ? params.mcpConfig : (params as LaunchSessionRequest).mcp_config,
       permissionPromptTool:
         'permissionPromptTool' in params

@@ -8,6 +8,7 @@ import { thoughtsCommand } from './commands/thoughts.js'
 import { claudeCommand } from './commands/claude.js'
 import { joinWaitlistCommand } from './commands/joinWaitlist.js'
 import { startClaudeApprovalsMCPServer } from './mcp.js'
+import { startGeminiApprovalsMCPServer } from './mcp-gemini-approvals.js'
 import { getDefaultConfigPath } from './config.js'
 import { getInvocationName, shouldLaunchApp, getAppPath, launchApp } from './utils/invocation.js'
 
@@ -34,6 +35,11 @@ mcpCommand
   .command('claude_approvals')
   .description('Start the Claude approvals MCP server for permission requests')
   .action(startClaudeApprovalsMCPServer)
+
+mcpCommand
+  .command('gemini_approvals')
+  .description('Start the Gemini approvals MCP server (re-implements run_shell_command, write_file, replace with approval gates)')
+  .action(startGeminiApprovalsMCPServer)
 
 program
   .command('launch <query>')

@@ -119,6 +119,9 @@ type Session struct {
 
 	// Editor state for draft sessions (JSON blob)
 	EditorState *string `db:"editor_state"`
+
+	// Provider identifies the coding agent ("claude" by default, "gemini" for Gemini CLI)
+	Provider string `db:"provider"`
 }
 
 // SessionUpdate contains fields that can be updated
@@ -311,6 +314,7 @@ func NewSessionFromConfig(id, runID string, config claudecode.SessionConfig) *Se
 		Status:                SessionStatusStarting,
 		CreatedAt:             time.Now(),
 		LastActivityAt:        time.Now(),
+		Provider:              "claude",
 	}
 
 	// Note: Proxy configuration should be explicitly set by the user

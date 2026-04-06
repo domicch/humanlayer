@@ -17,6 +17,7 @@ var (
 	DefaultHTTPPort     = "7777"
 	DefaultCLICommand   = "hlyr" // CLI command to execute
 	DefaultClaudePath   = ""     // Empty means auto-detect
+	DefaultGeminiPath   = ""     // Empty means auto-detect
 )
 
 // Config represents the daemon configuration
@@ -43,6 +44,9 @@ type Config struct {
 
 	// Claude configuration
 	ClaudePath string `mapstructure:"claude_path"`
+
+	// Gemini configuration
+	GeminiPath string `mapstructure:"gemini_path"`
 }
 
 // Load loads configuration with priority: flags > env vars > config file > defaults
@@ -72,6 +76,7 @@ func Load() (*Config, error) {
 	_ = v.BindEnv("http_port", "HUMANLAYER_DAEMON_HTTP_PORT")
 	_ = v.BindEnv("http_host", "HUMANLAYER_DAEMON_HTTP_HOST")
 	_ = v.BindEnv("claude_path", "HUMANLAYER_CLAUDE_PATH")
+	_ = v.BindEnv("gemini_path", "HUMANLAYER_GEMINI_PATH")
 
 	// Set defaults
 	setDefaults(v)
@@ -93,6 +98,7 @@ func Load() (*Config, error) {
 	config.SocketPath = expandHome(config.SocketPath)
 	config.DatabasePath = expandHome(config.DatabasePath)
 	config.ClaudePath = expandHome(config.ClaudePath)
+	config.GeminiPath = expandHome(config.GeminiPath)
 
 	return &config, nil
 }
@@ -112,6 +118,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("http_port", port)
 	v.SetDefault("http_host", "127.0.0.1")
 	v.SetDefault("claude_path", DefaultClaudePath)
+	v.SetDefault("gemini_path", DefaultGeminiPath)
 }
 
 // getDefaultConfigDir returns the default configuration directory
@@ -178,6 +185,7 @@ func Save(cfg *Config) error {
 	v.Set("http_port", cfg.HTTPPort)
 	v.Set("http_host", cfg.HTTPHost)
 	v.Set("claude_path", cfg.ClaudePath)
+	v.Set("gemini_path", cfg.GeminiPath)
 
 	// Set config file path explicitly
 	configFile := filepath.Join(configDir, "humanlayer.json")
