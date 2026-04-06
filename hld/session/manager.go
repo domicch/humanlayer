@@ -1794,101 +1794,28 @@ func (m *Manager) ContinueSession(ctx context.Context, req ContinueSessionConfig
 			"has_openrouter_key", os.Getenv("OPENROUTER_API_KEY") != "")
 	}
 
-	// Get Claude client (will attempt initialization if needed)
-	client, err := m.getClaudeClient()
-	if err != nil {
-		return nil, fmt.Errorf("cannot continue session: %w", err)
-	}
-
-	// Launch resumed Claude session
-	slog.Info("attempting to resume Claude session",
-		"session_id", sessionID,
+	// Actually launch the session
+	// We use launchDraftWithConfig to reuse the existing launch flow (which handles Gemini dispatch)
+	slog.Info("ContinueSession: dispatching to launchDraftWithConfig",
 		"parent_session_id", req.ParentSessionID,
-		"parent_status", parentSession.Status,
-		"claude_session_id", parentSession.ClaudeSessionID,
-		"query", req.Query,
-		"proxy_enabled", dbSession.ProxyEnabled,
-		"proxy_base_url", dbSession.ProxyBaseURL,
-		"proxy_model", dbSession.ProxyModelOverride)
+		"new_session_id", sessionID,
+		"provider", parentSession.Provider)
 
-	claudeSession, err := client.Launch(config)
-	if err != nil {
-		slog.Error("failed to resume Claude session from failed parent",
-			"session_id", sessionID,
-			"parent_session_id", req.ParentSessionID,
-			"parent_status", parentSession.Status,
-			"claude_session_id", parentSession.ClaudeSessionID,
-			"error", err)
-		m.updateSessionStatus(ctx, sessionID, StatusFailed, err.Error())
-		return nil, fmt.Errorf("failed to launch resumed Claude session: %w", err)
+	launchConfig := LaunchSessionConfig{
+		SessionConfig:              config,
+		Provider:                   parentSession.Provider,
+		Title:                      dbSession.Title,
+		AutoAcceptEdits:            dbSession.AutoAcceptEdits,
+		DangerouslySkipPermissions: dbSession.DangerouslySkipPermissions,
+		ProxyEnabled:               dbSession.ProxyEnabled,
+		ProxyBaseURL:               dbSession.ProxyBaseURL,
+		ProxyModelOverride:         dbSession.ProxyModelOverride,
+		ProxyAPIKey:                dbSession.ProxyAPIKey,
 	}
 
-	// Wrap the session for storage
-	wrappedSession := NewClaudeSessionWrapper(claudeSession)
-
-	// Store active Claude process
-	m.mu.Lock()
-	m.activeProcesses[sessionID] = wrappedSession
-	m.mu.Unlock()
-
-	// Update database with running status
-	statusRunning := string(StatusRunning)
-	now := time.Now()
-	update := store.SessionUpdate{
-		Status:         &statusRunning,
-		LastActivityAt: &now,
+	if err := m.launchDraftWithConfig(ctx, sessionID, runID, launchConfig); err != nil {
+		return nil, fmt.Errorf("failed to launch resumed session: %w", err)
 	}
-	if err := m.store.UpdateSession(ctx, sessionID, update); err != nil {
-		slog.Error("failed to update session status to running", "error", err)
-	}
-
-	// Publish status change event
-	if m.eventBus != nil {
-		m.eventBus.Publish(bus.Event{
-			Type: bus.EventSessionStatusChanged,
-			Data: map[string]interface{}{
-				"session_id":        sessionID,
-				"run_id":            runID,
-				"parent_session_id": req.ParentSessionID,
-				"old_status":        string(StatusStarting),
-				"new_status":        string(StatusRunning),
-			},
-		})
-	}
-
-	// Store query for injection after Claude session ID is captured
-	m.pendingQueries.Store(sessionID, req.Query)
-
-	// Monitor session lifecycle in background
-	go m.monitorSession(ctx, sessionID, runID, wrappedSession, time.Now(), config)
-
-	// Reconcile any existing approvals for this run_id (same run_id is reused for continuations)
-	if m.approvalReconciler != nil {
-		go func() {
-			// Give the session a moment to start (with cancellation support)
-			select {
-			case <-time.After(2 * time.Second):
-				// Continue with reconciliation
-			case <-ctx.Done():
-				// Context cancelled, exit early
-				return
-			}
-
-			if err := m.approvalReconciler.ReconcileApprovalsForSession(ctx, runID); err != nil {
-				slog.Error("failed to reconcile approvals for continued session",
-					"session_id", sessionID,
-					"parent_session_id", req.ParentSessionID,
-					"run_id", runID,
-					"error", err)
-			}
-		}()
-	}
-
-	slog.Info("continued Claude session",
-		"session_id", sessionID,
-		"parent_session_id", req.ParentSessionID,
-		"run_id", runID,
-		"query", req.Query)
 
 	// Return minimal session info
 	return &Session{
@@ -1954,6 +1881,27 @@ func (m *Manager) InterruptSession(ctx context.Context, sessionID string) error 
 
 // launchDraftWithConfig launches a draft session using the existing launch flow
 func (m *Manager) launchDraftWithConfig(ctx context.Context, sessionID, runID string, config LaunchSessionConfig) error {
+	slog.Info("launchDraftWithConfig: entry",
+		"session_id", sessionID,
+		"provider", config.Provider,
+		"model", config.Model)
+
+	// Auto-detect provider if missing but model is Gemini
+	if (config.Provider == "" || config.Provider == "claude") && strings.HasPrefix(strings.ToLower(string(config.Model)), "gemini-") {
+		slog.Info("launchDraftWithConfig: auto-detected Gemini provider from model name",
+			"session_id", sessionID, "model", config.Model)
+		config.Provider = "gemini"
+	}
+
+	// Dispatch to Gemini if it's a Gemini session
+	if config.Provider == "gemini" {
+		slog.Info("launchDraftWithConfig: dispatching to Gemini", "session_id", sessionID)
+		_, err := m.launchGeminiSession(ctx, sessionID, runID, config, time.Now())
+		return err
+	}
+
+	slog.Info("launchDraftWithConfig: dispatching to Claude", "session_id", sessionID)
+
 	// Get Claude client (will attempt initialization if needed)
 	client, err := m.getClaudeClient()
 	if err != nil {
@@ -2278,6 +2226,7 @@ func (m *Manager) LaunchDraftSession(ctx context.Context, sessionID string, prom
 	// Build the launch config
 	launchConfig := LaunchSessionConfig{
 		SessionConfig:              claudeConfig,
+		Provider:                   sess.Provider,
 		Title:                      sess.Title,
 		AutoAcceptEdits:            sess.AutoAcceptEdits,
 		DangerouslySkipPermissions: sess.DangerouslySkipPermissions,

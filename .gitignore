@@ -181,6 +181,8 @@ cython_debug/
 .idea/
 
 hlyr/blah.txt
+hld-dev
+hld-nightly
 hld/hld-dev
 hld/hld-nightly
 

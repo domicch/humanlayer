@@ -159,7 +159,7 @@ func (c *Client) buildArgs(config SessionConfig) []string {
 	}
 
 	if config.Query != "" {
-		args = append(args, "--prompt", "--", config.Query)
+		args = append(args, "--prompt", config.Query)
 	}
 
 	return args
@@ -312,6 +312,8 @@ func (s *Session) parseStreamingJSON(stdout, stderr io.Reader) {
 			continue
 		}
 
+		log.Printf("DEBUG: Gemini raw line: %s", line)
+
 		var event StreamEvent
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			log.Printf("WARNING: Failed to unmarshal gemini event: %v\nRaw: %s", err, line)
@@ -335,7 +337,7 @@ func (s *Session) parseStreamingJSON(stdout, stderr io.Reader) {
 			if event.Stats != nil {
 				r.Stats = *event.Stats
 			}
-			if event.Error != "" {
+			if event.Error != nil && FormatError(event.Error) != "" {
 				r.IsError = true
 				r.Error = event.Error
 			}

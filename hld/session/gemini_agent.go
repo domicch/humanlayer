@@ -46,6 +46,8 @@ func (m *Manager) initializeGeminiClient() {
 
 	if err != nil {
 		slog.Warn("Gemini binary not found, Gemini sessions will not be launchable", "error", err)
+	} else if client != nil {
+		slog.Info("Gemini client successfully initialized", "path", client.GetPath())
 	}
 }
 
@@ -299,8 +301,23 @@ priority = 1000
 // Processes Gemini StreamEvents and stores them in the conversation database.
 func (m *Manager) monitorGeminiSession(ctx context.Context, sessionID, runID string, session *geminicli.Session, startTime time.Time, policyPath string) {
 	var geminiSessionID string
+	var assistantMessageAccumulator strings.Builder
 
 	defer func() {
+		// Store any remaining accumulated message before closing
+		if assistantMessageAccumulator.Len() > 0 {
+			convEvent := &store.ConversationEvent{
+				SessionID:       sessionID,
+				ClaudeSessionID: geminiSessionID,
+				EventType:       store.EventTypeMessage,
+				Role:            "assistant",
+				Content:         assistantMessageAccumulator.String(),
+			}
+			if err := m.store.AddConversationEvent(ctx, convEvent); err != nil {
+				slog.Error("failed to store final accumulated Gemini message", "error", err)
+			}
+		}
+
 		// Clean up policy TOML on session end
 		if policyPath != "" {
 			if err := os.Remove(policyPath); err != nil && !os.IsNotExist(err) {
@@ -324,8 +341,14 @@ eventLoop:
 			return
 		case event, ok := <-session.GetEvents():
 			if !ok {
+				slog.Debug("monitorGeminiSession: events channel closed", "session_id", sessionID)
 				break eventLoop
 			}
+
+			slog.Debug("monitorGeminiSession: received event",
+				"session_id", sessionID,
+				"event_type", event.Type,
+				"gemini_session_id", geminiSessionID)
 
 			// Store raw event for debugging
 			if eventJSON, err := json.Marshal(event); err == nil {
@@ -360,6 +383,43 @@ eventLoop:
 			}
 
 			// Process event and store in conversation DB
+			if event.Type == "message" && event.Role == "assistant" && event.Delta {
+				// Accumulate assistant deltas
+				assistantMessageAccumulator.WriteString(event.Content)
+
+				// Publish conversation updated event so UI can show streaming
+				if m.eventBus != nil {
+					m.eventBus.Publish(bus.Event{
+						Type: bus.EventConversationUpdated,
+						Data: map[string]interface{}{
+							"session_id":        sessionID,
+							"claude_session_id": geminiSessionID,
+							"event_type":        "message",
+							"role":              "assistant",
+							"content":           assistantMessageAccumulator.String(),
+						},
+					})
+				}
+				continue
+			}
+
+			// Flush accumulator on non-delta assistant messages or tool use
+			if (event.Type == "message" && event.Role == "assistant" && !event.Delta) || event.Type == "tool_use" {
+				if assistantMessageAccumulator.Len() > 0 {
+					convEvent := &store.ConversationEvent{
+						SessionID:       sessionID,
+						ClaudeSessionID: geminiSessionID,
+						EventType:       store.EventTypeMessage,
+						Role:            "assistant",
+						Content:         assistantMessageAccumulator.String(),
+					}
+					if err := m.store.AddConversationEvent(ctx, convEvent); err != nil {
+						slog.Error("failed to store accumulated Gemini message", "error", err)
+					}
+					assistantMessageAccumulator.Reset()
+				}
+			}
+
 			if err := m.processGeminiEvent(ctx, sessionID, geminiSessionID, event); err != nil {
 				slog.Error("failed to process Gemini event", "error", err)
 			}
@@ -402,8 +462,9 @@ eventLoop:
 	}
 
 	if result != nil && result.IsError {
-		slog.Error("Gemini process returned error result", "session_id", sessionID, "error", result.Error)
-		m.updateSessionStatus(ctx, sessionID, StatusFailed, result.Error)
+		errMsg := geminicli.FormatError(result.Error)
+		slog.Error("Gemini process returned error result", "session_id", sessionID, "error", errMsg)
+		m.updateSessionStatus(ctx, sessionID, StatusFailed, errMsg)
 		return
 	}
 

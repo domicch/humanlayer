@@ -159,6 +159,11 @@ func ptr[T any](v T) *T {
 
 // CreateSession implements POST /sessions
 func (h *SessionHandlers) CreateSession(ctx context.Context, req api.CreateSessionRequestObject) (api.CreateSessionResponseObject, error) {
+	slog.Info("CreateSession API called",
+		"provider", req.Body.Provider,
+		"model", req.Body.Model,
+		"draft", req.Body.Draft)
+
 	// Build launch config with embedded Claude config
 	config := session.LaunchSessionConfig{
 		SessionConfig: claudecode.SessionConfig{
@@ -238,7 +243,11 @@ func (h *SessionHandlers) CreateSession(ctx context.Context, req api.CreateSessi
 		case api.Haiku:
 			config.Model = claudecode.ModelHaiku
 		default:
-			// Let Claude decide the default
+			// Allow non-Claude models if provider is not "claude"
+			if req.Body.Provider != nil && *req.Body.Provider != "" && *req.Body.Provider != "claude" {
+				config.Model = claudecode.Model(*req.Body.Model)
+			}
+			// Otherwise let Claude decide the default
 		}
 	}
 

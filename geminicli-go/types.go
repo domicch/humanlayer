@@ -1,6 +1,8 @@
 package geminicli
 
 import (
+	"encoding/json"
+	"fmt"
 	"os/exec"
 	"sync"
 )
@@ -12,6 +14,26 @@ const (
 	ModelGemini25Pro   Model = "gemini-2.5-pro"
 	ModelGemini25Flash Model = "gemini-2.5-flash"
 )
+
+// FormatError converts an error field (which could be a string or an object) to a human-readable string
+func FormatError(err interface{}) string {
+	if err == nil {
+		return ""
+	}
+	if s, ok := err.(string); ok {
+		return s
+	}
+	if m, ok := err.(map[string]interface{}); ok {
+		if msg, ok := m["message"].(string); ok {
+			return msg
+		}
+		if bytes, marshalErr := json.Marshal(m); marshalErr == nil {
+			return string(bytes)
+		}
+	}
+	// Fallback to generic representation
+	return fmt.Sprintf("%v", err)
+}
 
 // MCPServer matches Gemini's settings.json mcpServers entry format
 type MCPServer struct {
@@ -45,7 +67,7 @@ type SessionConfig struct {
 type StreamEvent struct {
 	Type string `json:"type"`
 	// type=init
-	SessionID string `json:"sessionId,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
 	Model     string `json:"model,omitempty"`
 	// type=message
 	Role    string `json:"role,omitempty"`
@@ -59,7 +81,7 @@ type StreamEvent struct {
 	Status string `json:"status,omitempty"`
 	Output string `json:"output,omitempty"`
 	// type=error
-	Error string `json:"error,omitempty"`
+	Error interface{} `json:"error,omitempty"`
 	// type=result
 	Stats     *ResultStats `json:"stats,omitempty"`
 	Timestamp string       `json:"timestamp,omitempty"`
@@ -78,7 +100,7 @@ type Result struct {
 	SessionID string
 	Stats     ResultStats
 	IsError   bool
-	Error     string
+	Error     interface{}
 }
 
 // Session represents an active Gemini CLI subprocess
