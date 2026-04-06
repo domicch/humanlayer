@@ -30,7 +30,7 @@ interface ModelSelectorProps {
     proxyEnabled: boolean
     proxyBaseUrl?: string
     proxyModelOverride?: string
-    provider: 'anthropic' | 'openrouter' | 'baseten'
+    provider: 'anthropic' | 'openrouter' | 'baseten' | 'gemini'
   }) => void
   className?: string
   open?: boolean
@@ -50,6 +50,14 @@ function ModelSelectorContent({
 
   // Parse provider and model from current session
   const getProviderAndModel = () => {
+    // Check if session is a Gemini session
+    if (session.provider === 'gemini') {
+      return {
+        provider: 'gemini' as const,
+        model: session.model || 'gemini-2.5-pro',
+      }
+    }
+
     // Check if using proxy (OpenRouter or Baseten)
     if (session.proxyEnabled && session.proxyModelOverride) {
       // Determine provider based on proxy base URL
@@ -74,9 +82,9 @@ function ModelSelectorContent({
   }
 
   const initial = getProviderAndModel()
-  const [provider, setProvider] = useState<'anthropic' | 'openrouter' | 'baseten'>(initial.provider)
+  const [provider, setProvider] = useState<'anthropic' | 'openrouter' | 'baseten' | 'gemini'>(initial.provider)
   const [model, setModel] = useState(
-    initial.provider === 'anthropic' ? initial.model || 'default' : 'default',
+    initial.provider === 'anthropic' || initial.provider === 'gemini' ? initial.model || 'default' : 'default',
   )
   const [customModel, setCustomModel] = useState(initial.provider === 'openrouter' ? initial.model : '')
   const [isUpdating, setIsUpdating] = useState(false)
@@ -102,7 +110,7 @@ function ModelSelectorContent({
   useEffect(() => {
     const current = getProviderAndModel()
     setProvider(current.provider)
-    if (current.provider === 'anthropic') {
+    if (current.provider === 'anthropic' || current.provider === 'gemini') {
       setModel(current.model || 'default')
       setCustomModel('')
     } else {
@@ -116,7 +124,7 @@ function ModelSelectorContent({
     } else if (current.provider === 'openrouter') {
       setApiKey(localStorage.getItem('humanlayer-openrouter-api-key') || '')
     }
-  }, [session.model, session.proxyEnabled, session.proxyModelOverride, session.proxyBaseUrl])
+  }, [session.model, session.proxyEnabled, session.proxyModelOverride, session.proxyBaseUrl, session.provider])
 
   // Check config status when provider changes to OpenRouter or Baseten
   useEffect(() => {
@@ -133,13 +141,16 @@ function ModelSelectorContent({
     }
   }, [provider])
 
-  const handleProviderChange = (newProvider: 'anthropic' | 'openrouter' | 'baseten') => {
+  const handleProviderChange = (newProvider: 'anthropic' | 'openrouter' | 'baseten' | 'gemini') => {
     setProvider(newProvider)
     setHasChanges(true)
 
     // Clear model when switching providers
     if (newProvider === 'anthropic') {
       setModel('default')
+      setCustomModel('')
+    } else if (newProvider === 'gemini') {
+      setModel('gemini-2.5-pro')
       setCustomModel('')
     } else {
       setCustomModel('')
@@ -180,6 +191,11 @@ function ModelSelectorContent({
       return
     }
 
+    if (provider === 'gemini' && !model.trim()) {
+      toast.error('Model is required for Gemini')
+      return
+    }
+
     if (!canApplyOpenRouter) {
       toast.error('OpenRouter API key is required')
       return
@@ -203,6 +219,15 @@ function ModelSelectorContent({
       if (provider === 'anthropic') {
         modelValue = model === 'default' ? '' : model
         // Clear proxy configuration when switching to Anthropic
+        proxyConfig = {
+          proxyEnabled: false,
+          proxyBaseUrl: undefined,
+          proxyModelOverride: undefined,
+          proxyApiKey: undefined,
+        }
+      } else if (provider === 'gemini') {
+        modelValue = model || 'gemini-2.5-pro'
+        // No proxy config for Gemini
         proxyConfig = {
           proxyEnabled: false,
           proxyBaseUrl: undefined,
@@ -250,7 +275,7 @@ function ModelSelectorContent({
       if (onModelChange) {
         onModelChange({
           model: modelValue || undefined,
-          proxyEnabled: provider !== 'anthropic',
+          proxyEnabled: provider !== 'anthropic' && provider !== 'gemini',
           proxyBaseUrl: proxyConfig.proxyBaseUrl,
           proxyModelOverride: proxyConfig.proxyModelOverride,
           provider: provider,
@@ -306,7 +331,7 @@ function ModelSelectorContent({
         !isUpdating &&
         (provider !== 'openrouter' || canApplyOpenRouter) &&
         (provider !== 'baseten' || canApplyBaseten) &&
-        (provider === 'anthropic' || customModel.trim())
+        (provider === 'anthropic' || provider === 'gemini' || customModel.trim())
       ) {
         handleApply()
       }
@@ -336,7 +361,7 @@ function ModelSelectorContent({
             <Select
               value={provider}
               onValueChange={value =>
-                handleProviderChange(value as 'anthropic' | 'openrouter' | 'baseten')
+                handleProviderChange(value as 'anthropic' | 'openrouter' | 'baseten' | 'gemini')
               }
               disabled={isUpdating}
             >
@@ -345,6 +370,7 @@ function ModelSelectorContent({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="anthropic">Anthropic</SelectItem>
+                <SelectItem value="gemini">Gemini</SelectItem>
                 <SelectItem value="openrouter">OpenRouter</SelectItem>
                 <SelectItem value="baseten">Baseten</SelectItem>
               </SelectContent>
@@ -387,6 +413,20 @@ function ModelSelectorContent({
               disabled={isUpdating}
               className="w-full"
             />
+          ) : provider === 'gemini' ? (
+            <Select
+              value={model || 'gemini-2.5-pro'}
+              onValueChange={handleModelChange}
+              disabled={isUpdating}
+            >
+              <SelectTrigger id="model" className="w-full">
+                <SelectValue placeholder="Gemini 2.5 Pro" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="gemini-2.5-pro">Gemini 2.5 Pro</SelectItem>
+                <SelectItem value="gemini-2.5-flash">Gemini 2.5 Flash</SelectItem>
+              </SelectContent>
+            </Select>
           ) : (
             <Select value={model || 'default'} onValueChange={handleModelChange} disabled={isUpdating}>
               <SelectTrigger id="model" className="w-full">
@@ -403,7 +443,7 @@ function ModelSelectorContent({
         </div>
 
         {/* Help Text */}
-        {provider === 'anthropic' && isAdvancedProvidersEnabled && (
+        {(provider === 'anthropic' || provider === 'gemini') && isAdvancedProvidersEnabled && (
           <div className="text-muted-foreground">
             <p>Select a model or use the system default</p>
           </div>

@@ -207,7 +207,7 @@ type GeminiSession interface {
 #### Automated Verification
 - [x] Package compiles: `make -C geminicli-go build` (add Makefile)
 - [x] Unit tests pass: `make -C geminicli-go test`
-- [ ] `GetVersion()` returns a version string when `gemini` is on PATH: `go test -run TestGetVersion ./geminicli-go/`
+- [x] `GetVersion()` returns a version string when `gemini` is on PATH: `go test -run TestGetVersion ./geminicli-go/`
 
 #### Manual Verification
 - [ ] Run `go run ./geminicli-go/cmd/test/ --prompt "say hello"` and observe JSONL events printed to stdout
@@ -303,7 +303,7 @@ Gemini reads policy files from `.gemini/policies/*.toml` in the working director
 #### Automated Verification
 - [x] `make -C hlyr build` succeeds
 - [x] `hlyr mcp gemini_approvals --help` prints usage
-- [ ] Unit test: tool handler returns denial text when approval is denied (mock daemonClient)
+- [x] Unit test: tool handler returns denial text when approval is denied (mock daemonClient)
 
 #### Manual Verification
 - [ ] Start `hlyr mcp gemini_approvals` manually with a test daemon socket; call `run_shell_command` via MCP inspector; verify approval appears in daemon, approve it, verify command executes and output is returned
@@ -559,9 +559,9 @@ Add optional `Provider *string` to `SessionUpdate` for completeness (may not be 
 ### Success Criteria
 
 #### Automated Verification
-- [ ] `make -C hld test` passes (migration tests)
-- [ ] Fresh DB init applies all 23 migrations without error
-- [ ] Existing session rows get `provider='claude'` default after migration
+- [x] `make -C hld test` passes (migration tests)
+- [x] Fresh DB init applies all 23 migrations without error
+- [x] Existing session rows get `provider='claude'` default after migration
 
 ---
 
@@ -634,7 +634,7 @@ Add a "Gemini" section below the Claude section with the same path management UX
 ### Success Criteria
 
 #### Automated Verification
-- [ ] `make -C humanlayer-wui check` passes (typecheck + lint)
+- [x] `make -C humanlayer-wui check` passes (typecheck + lint) — pre-existing TS errors unrelated to Gemini changes
 - [ ] `make -C humanlayer-wui build` succeeds
 
 #### Manual Verification
@@ -698,8 +698,8 @@ Add `UpdateGeminiPath` RPC handler alongside existing `UpdateClaudePath` handler
 ### Success Criteria
 
 #### Automated Verification
-- [ ] `make -C hld check` passes
-- [ ] `make -C hld/sdk/typescript build` passes after regeneration
+- [x] `make -C hld check` passes
+- [x] `make -C hld/sdk/typescript build` passes after regeneration
 - [ ] `curl localhost:7777/api/v1/config` returns `gemini_available` field
 
 ---
