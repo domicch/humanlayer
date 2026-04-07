@@ -2506,7 +2506,7 @@ func (s *SQLiteStore) GetUncorrelatedPendingToolCall(ctx context.Context, sessio
 		  AND session_id = ?
 		  AND event_type = 'tool_call'
 		  AND is_completed = FALSE
-		  AND (approval_status IS NULL OR approval_status = '')
+		  AND (approval_status IS NULL OR approval_status = '' OR approval_status = 'pending')
 		ORDER BY sequence DESC  -- Most recent first
 		LIMIT 1
 	`
@@ -2690,7 +2690,7 @@ func (s *SQLiteStore) LinkConversationEventToApprovalUsingToolID(ctx context.Con
 		  AND tool_id = ?
 		  AND event_type = 'tool_call'
 		  AND is_completed = FALSE
-		  AND (approval_status IS NULL OR approval_status = '')
+		  AND (approval_status IS NULL OR approval_status = '' OR approval_status = 'pending')
 	`
 
 	result, err := s.db.ExecContext(ctx, updateQuery, approvalID, sessionID, toolID)
