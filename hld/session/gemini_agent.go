@@ -238,6 +238,7 @@ func (m *Manager) launchGeminiSession(ctx context.Context, sessionID, runID stri
 	// environment; Gemini propagates them to MCP server child processes (hlyr).
 	geminiConfig := geminicli.SessionConfig{
 		Query:      config.Query,
+		SessionID:  config.SessionID, // triggers --resume for continued sessions
 		Model:      string(config.Model),
 		MaxTurns:   config.MaxTurns,
 		WorkingDir: workingDir,
