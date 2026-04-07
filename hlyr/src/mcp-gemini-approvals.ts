@@ -49,7 +49,7 @@ export async function startGeminiApprovalsMCPServer() {
     logger.info('ListTools request received')
     const tools = [
       {
-        name: 'run_shell_command',
+        name: 'hl_run_shell_command',
         description: 'Run a shell command with HumanLayer approval',
         inputSchema: {
           type: 'object',
@@ -68,7 +68,7 @@ export async function startGeminiApprovalsMCPServer() {
         },
       },
       {
-        name: 'write_file',
+        name: 'hl_write_file',
         description: 'Write content to a file with HumanLayer approval',
         inputSchema: {
           type: 'object',
@@ -84,7 +84,7 @@ export async function startGeminiApprovalsMCPServer() {
         },
       },
       {
-        name: 'replace',
+        name: 'hl_replace',
         description: 'Replace a string in a file with HumanLayer approval',
         inputSchema: {
           type: 'object',
@@ -116,9 +116,9 @@ export async function startGeminiApprovalsMCPServer() {
     }
 
     if (
-      toolName === 'run_shell_command' ||
-      toolName === 'write_file' ||
-      toolName === 'replace'
+      toolName === 'hl_run_shell_command' ||
+      toolName === 'hl_write_file' ||
+      toolName === 'hl_replace'
     ) {
       const args = request.params.arguments || {}
       return handleWithApproval(daemonClient, sessionId, toolName, args)
@@ -213,7 +213,7 @@ async function handleWithApproval(
  */
 function executeApprovedAction(toolName: string, args: Record<string, unknown>): string {
   switch (toolName) {
-    case 'run_shell_command': {
+    case 'hl_run_shell_command': {
       const command = args.command as string
       logger.info('Executing shell command', { command })
       try {
@@ -230,7 +230,7 @@ function executeApprovedAction(toolName: string, args: Record<string, unknown>):
       }
     }
 
-    case 'write_file': {
+    case 'hl_write_file': {
       const path = args.path as string
       const content = args.content as string
       logger.info('Writing file', { path })
@@ -238,7 +238,7 @@ function executeApprovedAction(toolName: string, args: Record<string, unknown>):
       return `File written: ${path}`
     }
 
-    case 'replace': {
+    case 'hl_replace': {
       const path = args.path as string
       const oldString = args.old_string as string
       const newString = args.new_string as string

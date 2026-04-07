@@ -2502,7 +2502,7 @@ func (s *SQLiteStore) GetUncorrelatedPendingToolCall(ctx context.Context, sessio
 			tool_result_for_id, tool_result_content,
 			is_completed, approval_status, approval_id
 		FROM conversation_events
-		WHERE tool_name = ?
+		WHERE (tool_name = ? OR tool_name LIKE '%_' || ?)
 		  AND session_id = ?
 		  AND event_type = 'tool_call'
 		  AND is_completed = FALSE
@@ -2512,7 +2512,7 @@ func (s *SQLiteStore) GetUncorrelatedPendingToolCall(ctx context.Context, sessio
 	`
 
 	event := &ConversationEvent{}
-	err := s.db.QueryRowContext(ctx, query, toolName, sessionID).Scan(
+	err := s.db.QueryRowContext(ctx, query, toolName, toolName, sessionID).Scan(
 		&event.ID, &event.SessionID, &event.ClaudeSessionID,
 		&event.Sequence, &event.EventType, &event.CreatedAt,
 		&event.Role, &event.Content,

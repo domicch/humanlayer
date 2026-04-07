@@ -150,9 +150,6 @@ func (c *Client) buildArgs(config SessionConfig) []string {
 		args = append(args, "--resume", config.SessionID)
 	}
 
-	if config.MaxTurns > 0 {
-		args = append(args, "--max-turns", fmt.Sprintf("%d", config.MaxTurns))
-	}
 
 	for _, dir := range config.AdditionalDirs {
 		args = append(args, "--include-directories", dir)
@@ -167,27 +164,6 @@ func (c *Client) buildArgs(config SessionConfig) []string {
 
 // Launch starts a new Gemini session and returns immediately
 func (c *Client) Launch(config SessionConfig) (*Session, error) {
-	// Write MCPConfig to a temp settings.json if provided
-	var settingsFile string
-	if config.MCPConfig != nil {
-		mcpJSON, err := json.Marshal(config.MCPConfig)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal MCP config: %w", err)
-		}
-
-		tmpFile, err := os.CreateTemp("", "gemini-settings-*.json")
-		if err != nil {
-			return nil, fmt.Errorf("failed to create temp settings file: %w", err)
-		}
-		if _, err := tmpFile.Write(mcpJSON); err != nil {
-			_ = tmpFile.Close()
-			return nil, fmt.Errorf("failed to write settings file: %w", err)
-		}
-		_ = tmpFile.Close()
-		settingsFile = tmpFile.Name()
-		log.Printf("Gemini settings written to: %s", settingsFile)
-	}
-
 	args := c.buildArgs(config)
 	log.Printf("Executing Gemini command: %s %v", c.geminiPath, args)
 
@@ -195,9 +171,6 @@ func (c *Client) Launch(config SessionConfig) (*Session, error) {
 
 	// Build environment
 	cmd.Env = os.Environ()
-	if settingsFile != "" {
-		cmd.Env = append(cmd.Env, fmt.Sprintf("GEMINI_SETTINGS_FILE=%s", settingsFile))
-	}
 	if config.SystemPromptPath != "" {
 		cmd.Env = append(cmd.Env, fmt.Sprintf("GEMINI_SYSTEM_MD=%s", config.SystemPromptPath))
 	}
@@ -214,12 +187,37 @@ func (c *Client) Launch(config SessionConfig) (*Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create stdout pipe: %w", err)
 	}
-	stderr, err := cmd.StderrPipe()
+
+	// Redirect stderr to a debug log file instead of treating all output as errors
+	sessionID := config.Env["HUMANLAYER_SESSION_ID"]
+	if sessionID == "" {
+		sessionID = "unknown"
+	}
+	stderrLogPath := filepath.Join(os.TempDir(), fmt.Sprintf("gemini-stderr-%s.log", sessionID))
+	stderrFile, err := os.Create(stderrLogPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create stderr pipe: %w", err)
+		// Fall back to pipe if file creation fails
+		stderrFile = nil
+	} else {
+		log.Printf("Gemini stderr redirected to %s", stderrLogPath)
+	}
+
+	var stderrReader io.Reader
+	if stderrFile != nil {
+		cmd.Stderr = stderrFile
+	} else {
+		var stderrPipe io.ReadCloser
+		stderrPipe, err = cmd.StderrPipe()
+		if err != nil {
+			return nil, fmt.Errorf("failed to create stderr pipe: %w", err)
+		}
+		stderrReader = stderrPipe
 	}
 
 	if err := cmd.Start(); err != nil {
+		if stderrFile != nil {
+			stderrFile.Close()
+		}
 		return nil, fmt.Errorf("failed to start gemini: %w", err)
 	}
 
@@ -232,17 +230,16 @@ func (c *Client) Launch(config SessionConfig) (*Session, error) {
 
 	parseDone := make(chan struct{})
 	go func() {
-		session.parseStreamingJSON(stdout, stderr)
+		session.parseStreamingJSON(stdout, stderrReader)
 		close(parseDone)
+		if stderrFile != nil {
+			stderrFile.Close()
+		}
 	}()
 
 	go func() {
 		session.SetError(cmd.Wait())
 		<-parseDone
-		// Clean up temp settings file
-		if settingsFile != "" {
-			_ = os.Remove(settingsFile)
-		}
 		close(session.done)
 	}()
 
@@ -287,7 +284,7 @@ func (s *Session) GetEvents() <-chan StreamEvent {
 }
 
 // parseStreamingJSON reads and parses streaming JSON output from gemini
-func (s *Session) parseStreamingJSON(stdout, stderr io.Reader) {
+func (s *Session) parseStreamingJSON(stdout io.Reader, stderr io.Reader) {
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0), 10*1024*1024) // 10MB max line size
 
@@ -296,6 +293,9 @@ func (s *Session) parseStreamingJSON(stdout, stderr io.Reader) {
 
 	go func() {
 		defer close(stderrDone)
+		if stderr == nil {
+			return
+		}
 		buf := make([]byte, 1024)
 		for {
 			n, readErr := stderr.Read(buf)

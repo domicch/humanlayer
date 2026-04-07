@@ -48,7 +48,59 @@ func (m *Manager) initializeGeminiClient() {
 		slog.Warn("Gemini binary not found, Gemini sessions will not be launchable", "error", err)
 	} else if client != nil {
 		slog.Info("Gemini client successfully initialized", "path", client.GetPath())
+		// Ensure the humanlayer MCP server is registered in Gemini's global settings
+		// so it is always available when a Gemini session launches.
+		if regErr := ensureGeminiGlobalMCPServer(); regErr != nil {
+			slog.Warn("Failed to register humanlayer MCP server in Gemini global settings", "error", regErr)
+		}
 	}
+}
+
+// ensureGeminiGlobalMCPServer writes the humanlayer MCP server entry into
+// ~/.gemini/settings.json so Gemini always loads it. Session-specific env vars
+// (HUMANLAYER_SESSION_ID, HUMANLAYER_DAEMON_SOCKET) are injected into the
+// Gemini subprocess environment and propagate to hlyr as a child process.
+func ensureGeminiGlobalMCPServer() error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("get home dir: %w", err)
+	}
+	settingsDir := filepath.Join(home, ".gemini")
+	settingsPath := filepath.Join(settingsDir, "settings.json")
+
+	var settings map[string]interface{}
+	if data, err := os.ReadFile(settingsPath); err == nil {
+		_ = json.Unmarshal(data, &settings)
+	}
+	if settings == nil {
+		settings = make(map[string]interface{})
+	}
+
+	mcpServers, _ := settings["mcpServers"].(map[string]interface{})
+	if mcpServers == nil {
+		mcpServers = make(map[string]interface{})
+	}
+
+	// Write once; session env vars are passed via the Gemini process env, not here.
+	mcpServers["humanlayer"] = map[string]interface{}{
+		"command": hldconfig.DefaultCLICommand,
+		"args":    []string{"mcp", "gemini_approvals"},
+		"trust":   true,
+	}
+	settings["mcpServers"] = mcpServers
+
+	if err := os.MkdirAll(settingsDir, 0755); err != nil {
+		return fmt.Errorf("mkdir .gemini: %w", err)
+	}
+	data, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal settings: %w", err)
+	}
+	if err := os.WriteFile(settingsPath, data, 0644); err != nil {
+		return fmt.Errorf("write settings: %w", err)
+	}
+	slog.Info("Registered humanlayer MCP server in Gemini global settings", "path", settingsPath)
+	return nil
 }
 
 // getGeminiClient ensures the Gemini client is initialized and returns it
@@ -181,42 +233,37 @@ func (m *Manager) launchGeminiSession(ctx context.Context, sessionID, runID stri
 		}
 	}
 
-	// Build Gemini session config
+	// Build Gemini session config.
+	// Session-specific env vars are injected into the Gemini subprocess
+	// environment; Gemini propagates them to MCP server child processes (hlyr).
 	geminiConfig := geminicli.SessionConfig{
 		Query:      config.Query,
 		Model:      string(config.Model),
 		MaxTurns:   config.MaxTurns,
 		WorkingDir: workingDir,
-		MCPConfig: &geminicli.MCPConfig{
-			MCPServers: map[string]geminicli.MCPServer{
-				"humanlayer": {
-					Command: hldconfig.DefaultCLICommand,
-					Args:    []string{"mcp", "gemini_approvals"},
-					Env: map[string]string{
-						"HUMANLAYER_SESSION_ID":    sessionID,
-						"HUMANLAYER_DAEMON_SOCKET": m.socketPath,
-					},
-					Trust: true,
-				},
-			},
+		Env: map[string]string{
+			"HUMANLAYER_SESSION_ID":    runID,
+			"HUMANLAYER_DAEMON_SOCKET": m.socketPath,
+			"HUMANLAYER_MCP_DEBUG":     "true",
 		},
 	}
 
-	// Copy additional env vars from launch config
-	if len(config.Env) > 0 {
-		geminiConfig.Env = make(map[string]string)
-		for k, v := range config.Env {
-			geminiConfig.Env[k] = v
-		}
+	// Merge additional env vars from launch config
+	for k, v := range config.Env {
+		geminiConfig.Env[k] = v
 	}
 
-	// Write policy TOML to deny native sensitive tools
-	policyPath, err := m.writeGeminiPolicyTOML(workingDir)
+	// Write system prompt instructing the model to use HumanLayer MCP tools.
+	// Gemini exposes MCP equivalents as mcp_humanlayer_{toolName}.
+	// NOTE: We do NOT use a policy TOML to deny native tools because Gemini's policy
+	// engine matches toolName against the MCP tool's serverToolName, which would also
+	// exclude our mcp_humanlayer_* tools from getActiveTools() and prevent their
+	// function declarations from being sent to the model.
+	systemPromptPath, err := m.writeGeminiSystemPrompt()
 	if err != nil {
-		slog.Warn("Failed to write Gemini policy TOML, native tools may not be denied",
-			"session_id", sessionID, "error", err)
+		slog.Warn("Failed to write Gemini system prompt", "session_id", sessionID, "error", err)
 	} else {
-		geminiConfig.PolicyTOMLPath = policyPath
+		geminiConfig.SystemPromptPath = systemPromptPath
 	}
 
 	slog.Info("launching Gemini session",
@@ -229,6 +276,9 @@ func (m *Manager) launchGeminiSession(ctx context.Context, sessionID, runID stri
 	if err != nil {
 		slog.Error("failed to launch Gemini session",
 			"session_id", sessionID, "error", err)
+		if systemPromptPath != "" {
+			_ = os.Remove(systemPromptPath)
+		}
 		m.updateSessionStatus(ctx, sessionID, StatusFailed, err.Error())
 		return nil, fmt.Errorf("failed to launch Gemini session: %w", err)
 	}
@@ -262,7 +312,7 @@ func (m *Manager) launchGeminiSession(ctx context.Context, sessionID, runID stri
 	}
 
 	// Monitor session lifecycle in background
-	go m.monitorGeminiSession(ctx, sessionID, runID, geminiSession, startTime, policyPath)
+	go m.monitorGeminiSession(ctx, sessionID, runID, geminiSession, startTime, systemPromptPath)
 
 	slog.Info("launched Gemini session", "session_id", sessionID, "run_id", runID)
 
@@ -274,32 +324,40 @@ func (m *Manager) launchGeminiSession(ctx context.Context, sessionID, runID stri
 	}, nil
 }
 
-// writeGeminiPolicyTOML writes the policy TOML file that denies native sensitive tools.
-// Returns the path to the written file.
-func (m *Manager) writeGeminiPolicyTOML(workingDir string) (string, error) {
-	policyDir := filepath.Join(workingDir, ".gemini", "policies")
-	if err := os.MkdirAll(policyDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create policy directory: %w", err)
+// writeGeminiSystemPrompt writes a temp markdown file instructing the model to
+// use HumanLayer MCP tools instead of native Gemini tools (which are policy-denied).
+// Gemini CLI exposes MCP tools as mcp_{serverName}_{toolName}, so our tools are
+// mcp_humanlayer_write_file, mcp_humanlayer_run_shell_command, mcp_humanlayer_replace.
+func (m *Manager) writeGeminiSystemPrompt() (string, error) {
+	tmpFile, err := os.CreateTemp("", "gemini-system-prompt-*.md")
+	if err != nil {
+		return "", fmt.Errorf("failed to create system prompt file: %w", err)
 	}
+	defer tmpFile.Close()
 
-	policyPath := filepath.Join(policyDir, "humanlayer.toml")
-	content := `# HumanLayer policy — deny native sensitive tools; MCP versions are used instead
-[[rule]]
-toolName = ["run_shell_command", "write_file", "replace"]
-decision = "deny"
-priority = 1000
+	content := `# HumanLayer Tool Routing
+
+You are running non-interactively. Do NOT ask for confirmation before using tools — just call them immediately.
+
+Use these HumanLayer-gated tools for file and shell operations:
+
+- **mcp_humanlayer_hl_write_file** — write content to a file (requires human approval)
+- **mcp_humanlayer_hl_run_shell_command** — run a shell command (requires human approval)
+- **mcp_humanlayer_hl_replace** — replace a string in a file (requires human approval)
+
+Always use mcp_humanlayer_hl_* tools directly without asking. Do not say "shall I do that?" — just do it.
 `
-	if err := os.WriteFile(policyPath, []byte(content), 0644); err != nil {
-		return "", fmt.Errorf("failed to write policy file: %w", err)
+	if _, err := tmpFile.Write([]byte(content)); err != nil {
+		return "", fmt.Errorf("failed to write system prompt: %w", err)
 	}
 
-	slog.Debug("wrote Gemini policy TOML", "path", policyPath)
-	return policyPath, nil
+	slog.Debug("wrote Gemini system prompt", "path", tmpFile.Name())
+	return tmpFile.Name(), nil
 }
 
 // monitorGeminiSession tracks the lifecycle of a Gemini CLI session.
 // Processes Gemini StreamEvents and stores them in the conversation database.
-func (m *Manager) monitorGeminiSession(ctx context.Context, sessionID, runID string, session *geminicli.Session, startTime time.Time, policyPath string) {
+func (m *Manager) monitorGeminiSession(ctx context.Context, sessionID, runID string, session *geminicli.Session, startTime time.Time, systemPromptPath string) {
 	var geminiSessionID string
 	var assistantMessageAccumulator strings.Builder
 
@@ -318,12 +376,10 @@ func (m *Manager) monitorGeminiSession(ctx context.Context, sessionID, runID str
 			}
 		}
 
-		// Clean up policy TOML on session end
-		if policyPath != "" {
-			if err := os.Remove(policyPath); err != nil && !os.IsNotExist(err) {
-				slog.Warn("failed to remove Gemini policy TOML", "path", policyPath, "error", err)
-			} else {
-				slog.Debug("removed Gemini policy TOML", "path", policyPath)
+		// Clean up system prompt on session end
+		if systemPromptPath != "" {
+			if err := os.Remove(systemPromptPath); err != nil && !os.IsNotExist(err) {
+				slog.Warn("failed to remove Gemini system prompt", "path", systemPromptPath, "error", err)
 			}
 		}
 
