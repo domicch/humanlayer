@@ -348,6 +348,15 @@ Use these HumanLayer-gated tools for file and shell operations:
 - **mcp_humanlayer_hl_replace** — replace a string in a file (requires human approval)
 
 Always use mcp_humanlayer_hl_* tools directly without asking. Do not say "shall I do that?" — just do it.
+
+# Research and Codebase Exploration
+
+You do NOT have an Agent tool and cannot spawn subagents. When asked to research or explore a codebase:
+
+- Make 5-15 sequential tool calls covering: directory structure, key config files, source layout, main components, tests, CI/CD, dependencies
+- Use read_file, grep, glob, and shell commands directly — do not use codebase_investigator for deep research tasks
+- Be thorough: explore multiple directories, read key files, grep for patterns
+- Produce a comprehensive report after completing all exploration
 `
 	if _, err := tmpFile.Write([]byte(content)); err != nil {
 		return "", fmt.Errorf("failed to write system prompt: %w", err)
