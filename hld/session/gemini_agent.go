@@ -237,11 +237,12 @@ func (m *Manager) launchGeminiSession(ctx context.Context, sessionID, runID stri
 	// Session-specific env vars are injected into the Gemini subprocess
 	// environment; Gemini propagates them to MCP server child processes (hlyr).
 	geminiConfig := geminicli.SessionConfig{
-		Query:      config.Query,
-		SessionID:  config.SessionID, // triggers --resume for continued sessions
-		Model:      string(config.Model),
-		MaxTurns:   config.MaxTurns,
-		WorkingDir: workingDir,
+		Query:          config.Query,
+		SessionID:      config.SessionID, // triggers --resume for continued sessions
+		Model:          string(config.Model),
+		MaxTurns:       config.MaxTurns,
+		WorkingDir:     workingDir,
+		AdditionalDirs: config.AdditionalDirectories,
 		Env: map[string]string{
 			"HUMANLAYER_SESSION_ID":    runID,
 			"HUMANLAYER_DAEMON_SOCKET": m.socketPath,
