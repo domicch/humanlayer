@@ -13,7 +13,7 @@ import { POSTHOG_EVENTS } from '@/lib/telemetry/events'
 interface SessionConfig {
   title?: string
   workingDir: string
-  provider?: 'anthropic' | 'openrouter' | 'baseten'
+  provider?: 'anthropic' | 'openrouter' | 'baseten' | 'gemini'
   model?: string
   maxTurns?: number
   openRouterApiKey?: string
@@ -56,24 +56,29 @@ const PROVIDER_KEY = 'humanlayer-provider'
 const MODEL_KEY = 'humanlayer-model'
 const OPENROUTER_MODEL_KEY = 'humanlayer-openrouter-model'
 const BASETEN_MODEL_KEY = 'humanlayer-baseten-model'
+const GEMINI_MODEL_KEY = 'humanlayer-gemini-model'
 
 // Helper function to get saved provider
-const getSavedProvider = (): 'anthropic' | 'openrouter' | 'baseten' => {
+const getSavedProvider = (): 'anthropic' | 'openrouter' | 'baseten' | 'gemini' => {
   const stored = localStorage.getItem(PROVIDER_KEY)
-  if (stored === 'openrouter' || stored === 'baseten') {
+  if (stored === 'openrouter' || stored === 'baseten' || stored === 'gemini') {
     return stored
   }
   return 'anthropic' // Default to Anthropic
 }
 
 // Helper function to get saved model based on provider
-const getSavedModel = (provider: 'anthropic' | 'openrouter' | 'baseten'): string | undefined => {
+const getSavedModel = (
+  provider: 'anthropic' | 'openrouter' | 'baseten' | 'gemini',
+): string | undefined => {
   if (provider === 'anthropic') {
     return localStorage.getItem(MODEL_KEY) || undefined
   } else if (provider === 'openrouter') {
     return localStorage.getItem(OPENROUTER_MODEL_KEY) || undefined
   } else if (provider === 'baseten') {
     return localStorage.getItem(BASETEN_MODEL_KEY) || undefined
+  } else if (provider === 'gemini') {
+    return localStorage.getItem(GEMINI_MODEL_KEY) || 'google/gemini-2.5-pro'
   }
   return undefined
 }
@@ -84,6 +89,7 @@ export const clearSavedModelPreferences = (): void => {
   localStorage.removeItem(MODEL_KEY)
   localStorage.removeItem(OPENROUTER_MODEL_KEY)
   localStorage.removeItem(BASETEN_MODEL_KEY)
+  localStorage.removeItem(GEMINI_MODEL_KEY)
 }
 
 // Export localStorage key helpers (used by other components)
@@ -194,7 +200,9 @@ export const useSessionLauncher = create<LauncherState>((set, get) => ({
             ? OPENROUTER_MODEL_KEY
             : config.provider === 'baseten'
               ? BASETEN_MODEL_KEY
-              : null
+              : config.provider === 'gemini'
+                ? GEMINI_MODEL_KEY
+                : null
 
       if (modelKey) {
         if (config.model) {
@@ -331,6 +339,15 @@ export const useSessionLauncher = create<LauncherState>((set, get) => ({
               proxy_base_url: 'https://inference.baseten.co/v1',
               proxy_model_override: config.model || 'deepseek-ai/DeepSeek-V3.1',
               proxy_api_key: config.basetenApiKey,
+            }
+          : {}),
+        // Add Gemini proxy configuration — daemon auto-constructs Vertex AI URL via ADC
+        ...(config.provider === 'gemini'
+          ? {
+              proxy_enabled: true,
+              proxy_base_url: '',
+              proxy_model_override: config.model || 'google/gemini-2.5-pro',
+              proxy_api_key: '',
             }
           : {}),
       }

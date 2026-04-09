@@ -90,12 +90,14 @@ export const DraftLauncherForm: React.FC<DraftLauncherFormProps> = ({ session, o
   const [proxyModelOverride, setProxyModelOverride] = useState<string | null>(
     session?.proxyModelOverride ?? null,
   )
-  const [, setProvider] = useState<'anthropic' | 'baseten' | 'openrouter'>(
-    session?.proxyBaseUrl
-      ? session?.proxyBaseUrl?.includes('baseten.co')
-        ? 'baseten'
-        : 'openrouter'
-      : 'anthropic',
+  const [, setProvider] = useState<'anthropic' | 'baseten' | 'openrouter' | 'gemini'>(
+    session?.proxyModelOverride?.startsWith('google/gemini')
+      ? 'gemini'
+      : session?.proxyBaseUrl
+        ? session?.proxyBaseUrl?.includes('baseten.co')
+          ? 'baseten'
+          : 'openrouter'
+        : 'anthropic',
   )
 
   // UI State
@@ -398,7 +400,7 @@ export const DraftLauncherForm: React.FC<DraftLauncherFormProps> = ({ session, o
       proxyEnabled: boolean
       proxyBaseUrl?: string
       proxyModelOverride?: string
-      provider: 'anthropic' | 'openrouter' | 'baseten'
+      provider: 'anthropic' | 'openrouter' | 'baseten' | 'gemini'
     }) => {
       // Update local state with new configuration
       setModel(config.model || '')

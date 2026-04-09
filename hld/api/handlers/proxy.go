@@ -3,32 +3,92 @@ package handlers
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/humanlayer/humanlayer/hld/session"
 	"github.com/humanlayer/humanlayer/hld/store"
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
 )
 
 type ProxyHandler struct {
-	sessionManager session.SessionManager
-	store          store.ConversationStore
-	httpClient     *http.Client
+	sessionManager    session.SessionManager
+	store             store.ConversationStore
+	httpClient        *http.Client
+	googleTokenSource oauth2.TokenSource // nil if ADC not available
+}
+
+// getGoogleProject returns the GCP project ID for Vertex AI.
+// Precedence: GOOGLE_CLOUD_PROJECT env var → quota_project_id from ADC JSON.
+func getGoogleProject() string {
+	if p := os.Getenv("GOOGLE_CLOUD_PROJECT"); p != "" {
+		return p
+	}
+	adcPath := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")
+	if adcPath == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		adcPath = filepath.Join(home, ".config", "gcloud", "application_default_credentials.json")
+	}
+	data, err := os.ReadFile(adcPath)
+	if err != nil {
+		return ""
+	}
+	var creds struct {
+		QuotaProjectID string `json:"quota_project_id"`
+	}
+	if err := json.Unmarshal(data, &creds); err != nil {
+		return ""
+	}
+	return creds.QuotaProjectID
+}
+
+// getGoogleLocation returns the GCP region for Vertex AI.
+// Defaults to us-central1 if GOOGLE_CLOUD_LOCATION is not set.
+func getGoogleLocation() string {
+	if l := os.Getenv("GOOGLE_CLOUD_LOCATION"); l != "" {
+		return l
+	}
+	return "us-central1"
+}
+
+// buildVertexAIURL constructs the Vertex AI OpenAI-compatible chat completions endpoint.
+func buildVertexAIURL(project, location string) string {
+	return fmt.Sprintf(
+		"https://%s-aiplatform.googleapis.com/v1beta1/projects/%s/locations/%s/endpoints/openapi/chat/completions",
+		location, project, location,
+	)
 }
 
 func NewProxyHandler(sessionManager session.SessionManager, store store.ConversationStore) *ProxyHandler {
-	return &ProxyHandler{
+	handler := &ProxyHandler{
 		sessionManager: sessionManager,
 		store:          store,
 		httpClient:     &http.Client{},
 	}
+	creds, err := google.FindDefaultCredentials(context.Background(),
+		"https://www.googleapis.com/auth/cloud-platform")
+	if err != nil {
+		slog.Info("Google ADC not available, Gemini proxy disabled", "error", err)
+	} else {
+		handler.googleTokenSource = creds.TokenSource
+		slog.Info("Google ADC initialized for Gemini proxy support",
+			"project", getGoogleProject(),
+			"location", getGoogleLocation())
+	}
+	return handler
 }
 
 // setAuthHeaders sets the appropriate authentication headers based on the target URL and session
@@ -62,6 +122,28 @@ func (h *ProxyHandler) setAuthHeaders(c *gin.Context, req *http.Request, url str
 			return fmt.Errorf("BASETEN_API_KEY not configured")
 		}
 		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", apiKey))
+	} else if strings.Contains(url, "aiplatform.googleapis.com") {
+		if h.googleTokenSource == nil {
+			slog.Error("Google ADC not configured for Vertex AI proxy",
+				"session_id", session.ID,
+				"operation", "ProxyAnthropicRequest",
+			)
+			c.JSON(500, gin.H{"error": "Google ADC not configured"})
+			return fmt.Errorf("google ADC not configured")
+		}
+		token, err := h.googleTokenSource.Token()
+		if err != nil {
+			slog.Error("failed to get Google ADC token",
+				"session_id", session.ID,
+				"error", fmt.Sprintf("%v", err),
+			)
+			c.JSON(500, gin.H{"error": "Failed to get Google ADC token"})
+			return fmt.Errorf("failed to get Google ADC token: %w", err)
+		}
+		req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token.AccessToken))
+		if project := getGoogleProject(); project != "" {
+			req.Header.Set("x-goog-user-project", project)
+		}
 	} else if strings.Contains(url, "openrouter.ai") || session.ProxyEnabled {
 		// OpenRouter or general proxy - check OpenRouter-specific keys
 		apiKey := session.ProxyAPIKey
@@ -159,6 +241,23 @@ func (h *ProxyHandler) ProxyAnthropicRequest(c *gin.Context) {
 		slog.Info("using Baseten proxy",
 			"session_id", sessionID,
 			"target_url", targetURL)
+	} else if session.ProxyEnabled && h.googleTokenSource != nil {
+		// Gemini via Vertex AI: proxy enabled but no explicit base URL → use ADC
+		project := getGoogleProject()
+		location := getGoogleLocation()
+		if project == "" {
+			slog.Error("GOOGLE_CLOUD_PROJECT not set and quota_project_id not found in ADC",
+				"session_id", sessionID)
+			c.JSON(500, gin.H{"error": "Google Cloud project not configured"})
+			return
+		}
+		targetURL = buildVertexAIURL(project, location)
+		needsTransform = true
+		slog.Info("using Gemini via Vertex AI proxy",
+			"session_id", sessionID,
+			"target_url", targetURL,
+			"project", project,
+			"location", location)
 	} else {
 		// Default passthrough to Anthropic
 		targetURL = "https://api.anthropic.com/v1/messages"
@@ -190,6 +289,18 @@ func (h *ProxyHandler) ProxyAnthropicRequest(c *gin.Context) {
 	forwardBytes := bodyBytes
 	if needsTransform {
 		forwardBytes, _ = json.Marshal(requestBody)
+	}
+
+	// Vertex AI: force non-streaming (SSE format transform not yet implemented)
+	if strings.Contains(targetURL, "aiplatform.googleapis.com") {
+		if stream, _ := requestBody["stream"].(bool); stream {
+			slog.Info("forcing non-streaming for Vertex AI proxy (SSE transform TODO)",
+				"session_id", sessionID)
+			requestBody["stream"] = false
+			if needsTransform {
+				forwardBytes, _ = json.Marshal(requestBody)
+			}
+		}
 	}
 
 	// Check if streaming

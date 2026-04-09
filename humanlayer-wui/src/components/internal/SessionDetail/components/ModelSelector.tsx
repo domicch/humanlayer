@@ -11,7 +11,15 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { HOTKEY_SCOPES } from '@/hooks/hotkeys/scopes'
 import { useFocusTrap } from '@/hooks/useFocusTrap'
 import { usePostHogTracking } from '@/hooks/usePostHogTracking'
@@ -30,7 +38,7 @@ interface ModelSelectorProps {
     proxyEnabled: boolean
     proxyBaseUrl?: string
     proxyModelOverride?: string
-    provider: 'anthropic' | 'openrouter' | 'baseten'
+    provider: 'anthropic' | 'openrouter' | 'baseten' | 'gemini'
   }) => void
   className?: string
   open?: boolean
@@ -50,8 +58,15 @@ function ModelSelectorContent({
 
   // Parse provider and model from current session
   const getProviderAndModel = () => {
-    // Check if using proxy (OpenRouter or Baseten)
+    // Check if using proxy (OpenRouter, Baseten, or Gemini)
     if (session.proxyEnabled && session.proxyModelOverride) {
+      // Detect Gemini by model name prefix (proxy_base_url is empty for auto-detected Vertex AI)
+      if (session.proxyModelOverride.startsWith('google/gemini')) {
+        return {
+          provider: 'gemini' as const,
+          model: session.proxyModelOverride,
+        }
+      }
       // Determine provider based on proxy base URL
       if (session.proxyBaseUrl && session.proxyBaseUrl.includes('baseten.co')) {
         return {
@@ -74,11 +89,17 @@ function ModelSelectorContent({
   }
 
   const initial = getProviderAndModel()
-  const [provider, setProvider] = useState<'anthropic' | 'openrouter' | 'baseten'>(initial.provider)
+  const [provider, setProvider] = useState<'anthropic' | 'openrouter' | 'baseten' | 'gemini'>(
+    initial.provider,
+  )
   const [model, setModel] = useState(
     initial.provider === 'anthropic' ? initial.model || 'default' : 'default',
   )
-  const [customModel, setCustomModel] = useState(initial.provider === 'openrouter' ? initial.model : '')
+  const [customModel, setCustomModel] = useState(
+    initial.provider === 'openrouter' || initial.provider === 'baseten' || initial.provider === 'gemini'
+      ? initial.model
+      : '',
+  )
   const [isUpdating, setIsUpdating] = useState(false)
   const [hasChanges, setHasChanges] = useState(false)
   const [configStatus, setConfigStatus] = useState<ConfigStatus | null>(null)
@@ -133,7 +154,7 @@ function ModelSelectorContent({
     }
   }, [provider])
 
-  const handleProviderChange = (newProvider: 'anthropic' | 'openrouter' | 'baseten') => {
+  const handleProviderChange = (newProvider: 'anthropic' | 'openrouter' | 'baseten' | 'gemini') => {
     setProvider(newProvider)
     setHasChanges(true)
 
@@ -177,6 +198,7 @@ function ModelSelectorContent({
   const handleApply = async () => {
     if ((provider === 'openrouter' || provider === 'baseten') && !customModel.trim()) {
       toast.error(`Model name is required for ${provider === 'baseten' ? 'Baseten' : 'OpenRouter'}`)
+      // Note: Gemini uses a Select dropdown so customModel is always set
       return
     }
 
@@ -229,6 +251,15 @@ function ModelSelectorContent({
           proxyApiKey: apiKey || undefined,
         }
         modelValue = '' // Clear Anthropic model when using proxy
+      } else if (provider === 'gemini') {
+        // For Gemini, daemon auto-constructs Vertex AI URL via ADC — no API key needed
+        proxyConfig = {
+          proxyEnabled: true,
+          proxyBaseUrl: '',
+          proxyModelOverride: customModel || 'google/gemini-2.5-pro',
+          proxyApiKey: undefined,
+        }
+        modelValue = ''
       }
 
       // Update session with model and proxy configuration (only if session exists)
@@ -306,7 +337,7 @@ function ModelSelectorContent({
         !isUpdating &&
         (provider !== 'openrouter' || canApplyOpenRouter) &&
         (provider !== 'baseten' || canApplyBaseten) &&
-        (provider === 'anthropic' || customModel.trim())
+        (provider === 'anthropic' || provider === 'gemini' || customModel.trim())
       ) {
         handleApply()
       }
@@ -336,7 +367,7 @@ function ModelSelectorContent({
             <Select
               value={provider}
               onValueChange={value =>
-                handleProviderChange(value as 'anthropic' | 'openrouter' | 'baseten')
+                handleProviderChange(value as 'anthropic' | 'openrouter' | 'baseten' | 'gemini')
               }
               disabled={isUpdating}
             >
@@ -347,6 +378,7 @@ function ModelSelectorContent({
                 <SelectItem value="anthropic">Anthropic</SelectItem>
                 <SelectItem value="openrouter">OpenRouter</SelectItem>
                 <SelectItem value="baseten">Baseten</SelectItem>
+                <SelectItem value="gemini">Gemini (Vertex AI)</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -387,6 +419,38 @@ function ModelSelectorContent({
               disabled={isUpdating}
               className="w-full"
             />
+          ) : provider === 'gemini' ? (
+            <Select
+              value={customModel || 'google/gemini-2.5-pro'}
+              onValueChange={value => {
+                setCustomModel(value)
+                setHasChanges(true)
+              }}
+              disabled={isUpdating}
+            >
+              <SelectTrigger id="model" className="w-full">
+                <SelectValue placeholder="Select Gemini model" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  <SelectLabel>Stable (GA)</SelectLabel>
+                  <SelectItem value="google/gemini-2.5-pro">gemini-2.5-pro</SelectItem>
+                  <SelectItem value="google/gemini-2.5-flash">gemini-2.5-flash</SelectItem>
+                  <SelectItem value="google/gemini-2.5-flash-lite">gemini-2.5-flash-lite</SelectItem>
+                </SelectGroup>
+                <SelectGroup>
+                  <SelectLabel>Preview</SelectLabel>
+                  <SelectItem value="google/gemini-3.1-pro-preview">gemini-3.1-pro-preview</SelectItem>
+                  <SelectItem value="google/gemini-3.1-pro-preview-customtools">
+                    gemini-3.1-pro-preview-customtools
+                  </SelectItem>
+                  <SelectItem value="google/gemini-3.1-flash-lite-preview">
+                    gemini-3.1-flash-lite-preview
+                  </SelectItem>
+                  <SelectItem value="google/gemini-3-flash-preview">gemini-3-flash-preview</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
           ) : (
             <Select value={model || 'default'} onValueChange={handleModelChange} disabled={isUpdating}>
               <SelectTrigger id="model" className="w-full">
@@ -524,6 +588,7 @@ function ModelSelectorContent({
               (provider === 'openrouter' && !canApplyOpenRouter) ||
               (provider === 'baseten' && !canApplyBaseten) ||
               ((provider === 'openrouter' || provider === 'baseten') && !customModel.trim())
+              // Gemini: no API key needed, model always set via Select — never blocked
             }
             size="sm"
           >
