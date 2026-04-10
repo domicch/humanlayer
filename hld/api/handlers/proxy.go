@@ -395,6 +395,46 @@ func (h *ProxyHandler) handleNonStreamingProxy(c *gin.Context, sessionID string,
 		"body_size", len(respBody),
 		"read_duration_ms", time.Since(readStart).Milliseconds())
 
+	// For transformed providers, convert non-200 errors to Anthropic error format
+	// so Claude Code can display them meaningfully.
+	if needsTransform && resp.StatusCode != 200 {
+		slog.Error("upstream proxy returned error",
+			"session_id", sessionID,
+			"url", url,
+			"status_code", resp.StatusCode,
+			"body", string(respBody))
+
+		// Extract error message from OpenAI-format error (object or array)
+		errMsg := fmt.Sprintf("upstream error (HTTP %d): %s", resp.StatusCode, string(respBody))
+		var errObj map[string]interface{}
+		if json.Unmarshal(respBody, &errObj) == nil {
+			if e, ok := errObj["error"].(map[string]interface{}); ok {
+				if msg, ok := e["message"].(string); ok {
+					errMsg = msg
+				}
+			}
+		} else {
+			// Vertex AI wraps errors in a JSON array
+			var errArr []map[string]interface{}
+			if json.Unmarshal(respBody, &errArr) == nil && len(errArr) > 0 {
+				if e, ok := errArr[0]["error"].(map[string]interface{}); ok {
+					if msg, ok := e["message"].(string); ok {
+						errMsg = msg
+					}
+				}
+			}
+		}
+
+		c.JSON(resp.StatusCode, gin.H{
+			"type": "error",
+			"error": gin.H{
+				"type":    "api_error",
+				"message": errMsg,
+			},
+		})
+		return
+	}
+
 	// Transform response if needed
 	if needsTransform && resp.StatusCode == 200 {
 		transformStart := time.Now()
