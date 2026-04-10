@@ -39,6 +39,15 @@ func (h *ProxyHandler) transformAnthropicToOpenAI(anthropicReq map[string]interf
 		// Transform user/assistant messages
 		for _, msg := range messages {
 			if anthropicMsg, ok := msg.(map[string]interface{}); ok {
+				// User messages containing tool_result blocks must be expanded into
+				// one role:tool message per result — Gemini requires the number of
+				// function response parts to equal the number of function call parts.
+				if role, _ := anthropicMsg["role"].(string); role == "user" {
+					if expanded := expandToolResultMessages(anthropicMsg); expanded != nil {
+						openAIMessages = append(openAIMessages, expanded...)
+						continue
+					}
+				}
 				openAIMsg := transformSingleMessage(anthropicMsg)
 				openAIMessages = append(openAIMessages, openAIMsg)
 			}
@@ -143,6 +152,59 @@ func (h *ProxyHandler) transformAnthropicToOpenAI(anthropicReq map[string]interf
 		"tool_choice", openAIReq["tool_choice"])
 
 	return openAIReq
+}
+
+// expandToolResultMessages expands a user message that contains tool_result blocks
+// into multiple role:tool messages (one per result). Returns nil if the message
+// contains no tool_result blocks and should be handled normally.
+// This is required because Gemini enforces a strict 1:1 pairing between function
+// calls and function responses — a single merged message is rejected.
+func expandToolResultMessages(anthropicMsg map[string]interface{}) []interface{} {
+	content, ok := anthropicMsg["content"].([]interface{})
+	if !ok {
+		return nil
+	}
+
+	var toolResultMsgs []interface{}
+	var otherBlocks []interface{}
+
+	for _, item := range content {
+		block, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if block["type"] == "tool_result" {
+			msg := map[string]interface{}{"role": "tool"}
+			if id, ok := block["tool_use_id"].(string); ok {
+				msg["tool_call_id"] = id
+			}
+			switch c := block["content"].(type) {
+			case string:
+				msg["content"] = c
+			case []interface{}:
+				msg["content"] = normalizeContent(c)
+			default:
+				msg["content"] = ""
+			}
+			toolResultMsgs = append(toolResultMsgs, msg)
+		} else {
+			otherBlocks = append(otherBlocks, item)
+		}
+	}
+
+	if len(toolResultMsgs) == 0 {
+		return nil // no tool results — caller handles normally
+	}
+
+	var result []interface{}
+	// If there's non-tool content alongside tool results, emit it as a user message first
+	if len(otherBlocks) > 0 {
+		result = append(result, map[string]interface{}{
+			"role":    "user",
+			"content": normalizeContent(otherBlocks),
+		})
+	}
+	return append(result, toolResultMsgs...)
 }
 
 // Transform a single message from Anthropic to OpenAI format

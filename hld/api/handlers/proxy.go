@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -335,65 +336,102 @@ func (h *ProxyHandler) handleNonStreamingProxy(c *gin.Context, sessionID string,
 	// Get session for auth details
 	session, _ := h.store.GetSession(c.Request.Context(), sessionID)
 
-	// Create request to upstream provider
-	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
-	if err != nil {
-		slog.Error("failed to create upstream request",
-			"session_id", sessionID,
-			"error", fmt.Sprintf("%v", err))
-		c.JSON(500, gin.H{"error": "Failed to create request"})
-		return
-	}
+	// Retry loop with exponential backoff for 429 rate-limit responses.
+	const maxRetries = 3
+	backoff := 5 * time.Second
 
-	// Set headers
-	req.Header.Set("Content-Type", "application/json")
+	var resp *http.Response
+	var respBody []byte
 
-	// Set authentication headers based on provider
-	if err := h.setAuthHeaders(c, req, url, session); err != nil {
-		return
-	}
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		// Create request to upstream provider
+		req, err := http.NewRequest("POST", url, bytes.NewReader(body))
+		if err != nil {
+			slog.Error("failed to create upstream request",
+				"session_id", sessionID,
+				"error", fmt.Sprintf("%v", err))
+			c.JSON(500, gin.H{"error": "Failed to create request"})
+			return
+		}
 
-	// Make request
-	requestStart := time.Now()
-	slog.Info("sending upstream request",
-		"session_id", sessionID,
-		"url", url,
-		"has_auth", req.Header.Get("Authorization") != "" || req.Header.Get("x-api-key") != "",
-		"elapsed_since_handler_start_ms", time.Since(handlerStart).Milliseconds())
+		// Set headers
+		req.Header.Set("Content-Type", "application/json")
 
-	resp, err := h.httpClient.Do(req)
-	if err != nil {
-		slog.Error("upstream request failed",
+		// Set authentication headers based on provider
+		if err := h.setAuthHeaders(c, req, url, session); err != nil {
+			return
+		}
+
+		// Make request
+		requestStart := time.Now()
+		slog.Info("sending upstream request",
 			"session_id", sessionID,
 			"url", url,
-			"error", fmt.Sprintf("%v", err),
-			"duration_ms", time.Since(requestStart).Milliseconds())
-		c.JSON(500, gin.H{"error": "Upstream request failed"})
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
+			"attempt", attempt+1,
+			"has_auth", req.Header.Get("Authorization") != "" || req.Header.Get("x-api-key") != "",
+			"elapsed_since_handler_start_ms", time.Since(handlerStart).Milliseconds())
 
-	slog.Info("upstream response received",
-		"session_id", sessionID,
-		"status_code", resp.StatusCode,
-		"duration_ms", time.Since(requestStart).Milliseconds(),
-		"content_length", resp.ContentLength)
+		resp, err = h.httpClient.Do(req)
+		if err != nil {
+			slog.Error("upstream request failed",
+				"session_id", sessionID,
+				"url", url,
+				"error", fmt.Sprintf("%v", err),
+				"duration_ms", time.Since(requestStart).Milliseconds())
+			c.JSON(500, gin.H{"error": "Upstream request failed"})
+			return
+		}
 
-	// Read response
-	readStart := time.Now()
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		slog.Error("failed to read response body",
+		slog.Info("upstream response received",
 			"session_id", sessionID,
-			"error", fmt.Sprintf("%v", err))
-		c.JSON(500, gin.H{"error": "Failed to read response"})
-		return
-	}
+			"status_code", resp.StatusCode,
+			"attempt", attempt+1,
+			"duration_ms", time.Since(requestStart).Milliseconds(),
+			"content_length", resp.ContentLength)
 
-	slog.Debug("response body read",
-		"session_id", sessionID,
-		"body_size", len(respBody),
-		"read_duration_ms", time.Since(readStart).Milliseconds())
+		// Read response body
+		readStart := time.Now()
+		respBody, err = io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			slog.Error("failed to read response body",
+				"session_id", sessionID,
+				"error", fmt.Sprintf("%v", err))
+			c.JSON(500, gin.H{"error": "Failed to read response"})
+			return
+		}
+
+		slog.Debug("response body read",
+			"session_id", sessionID,
+			"body_size", len(respBody),
+			"read_duration_ms", time.Since(readStart).Milliseconds())
+
+		// Retry on 429 (rate limit) with exponential backoff
+		if resp.StatusCode == 429 && attempt < maxRetries {
+			retryAfter := backoff
+			if ra := resp.Header.Get("Retry-After"); ra != "" {
+				if secs, err := strconv.Atoi(ra); err == nil {
+					retryAfter = time.Duration(secs) * time.Second
+				}
+			}
+			slog.Warn("rate limited by upstream, retrying",
+				"session_id", sessionID,
+				"attempt", attempt+1,
+				"retry_after", retryAfter,
+				"body", string(respBody))
+			select {
+			case <-time.After(retryAfter):
+			case <-c.Request.Context().Done():
+				c.JSON(499, gin.H{"error": "Request cancelled"})
+				return
+			}
+			backoff *= 2
+			continue
+		}
+
+		// Not a retriable error — proceed with this response
+		break
+	}
 
 	// For transformed providers, convert non-200 errors to Anthropic error format
 	// so Claude Code can display them meaningfully.
