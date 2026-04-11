@@ -82,8 +82,14 @@ func (m *Mapper) SessionToAPI(s store.Session) api.Session {
 		session.EffectiveContextTokens = s.EffectiveContextTokens
 	}
 
-	// Always set context limit based on model
-	contextLimit := rpc.GetModelContextLimit(s.Model)
+	// Set context limit based on the effective model.
+	// When a proxy model override is set (e.g. Gemini via Vertex AI), use that
+	// for the limit lookup so the UI shows the correct context window size.
+	effectiveModel := s.Model
+	if s.ProxyModelOverride != "" {
+		effectiveModel = s.ProxyModelOverride
+	}
+	contextLimit := rpc.GetModelContextLimit(effectiveModel)
 	session.ContextLimit = &contextLimit
 
 	session.AutoAcceptEdits = &s.AutoAcceptEdits

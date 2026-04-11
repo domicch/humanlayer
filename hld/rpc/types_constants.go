@@ -81,13 +81,28 @@ func ParseDecision(s string) (Decision, error) {
 	}
 }
 
-// ModelContextLimits defines the context window size for each model
+// ModelContextLimits defines the context window size for each model.
+// For Gemini models (used via the proxy), the key matches the proxy_model_override
+// value (e.g. "google/gemini-2.5-pro"). All current Gemini 2.5/3.x models
+// advertise a 1 048 576-token input window.
 var ModelContextLimits = map[string]int{
 	// Default for all models (Anthropic input token limit: 200k - 32k output reserved = 168k)
 	"default": 168000,
+
+	// Gemini 2.5 GA models (Vertex AI OpenAI-compatible endpoint prefix: "google/")
+	"google/gemini-2.5-pro":        1048576,
+	"google/gemini-2.5-flash":      1048576,
+	"google/gemini-2.5-flash-lite": 1048576,
+
+	// Gemini 3.x preview models
+	"google/gemini-3.1-pro-preview":                1048576,
+	"google/gemini-3.1-pro-preview-customtools":    1048576,
+	"google/gemini-3.1-flash-lite-preview":         1048576,
+	"google/gemini-3-flash-preview":                1048576,
 }
 
-// GetModelContextLimit returns the context limit for a given model
+// GetModelContextLimit returns the context limit for a given model.
+// Falls back to "default" when the model is not in the map.
 func GetModelContextLimit(model string) int {
 	if limit, ok := ModelContextLimits[model]; ok {
 		return limit
