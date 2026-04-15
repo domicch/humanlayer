@@ -15,7 +15,8 @@ func (h *ProxyHandler) transformAnthropicToOpenAI(anthropicReq map[string]interf
 	slog.Debug("transforming Anthropic to OpenAI format",
 		"session_id", session["id"],
 		"has_messages", anthropicReq["messages"] != nil,
-		"has_tools", anthropicReq["tools"] != nil)
+		"has_tools", anthropicReq["tools"] != nil,
+		"has_thinking", anthropicReq["thinking"] != nil)
 
 	// Transform messages
 	if messages, ok := anthropicReq["messages"].([]interface{}); ok {
@@ -138,6 +139,32 @@ func (h *ProxyHandler) transformAnthropicToOpenAI(anthropicReq map[string]interf
 	}
 	if maxTokens, ok := anthropicReq["max_tokens"]; ok {
 		openAIReq["max_tokens"] = maxTokens
+	}
+
+	// Transform Anthropic thinking → Gemini thinking_config.
+	// Gemini uses extra_body.google.thinking_config.thinking_budget (int).
+	// Only applied for google/ models; other OpenAI-compatible providers don't
+	// support this field and would reject or ignore it.
+	if thinking, ok := anthropicReq["thinking"].(map[string]interface{}); ok {
+		modelStr, _ := openAIReq["model"].(string)
+		if strings.HasPrefix(modelStr, "google/") {
+			thinkingType, _ := thinking["type"].(string)
+			if thinkingType == "enabled" {
+				if budget, ok := thinking["budget_tokens"].(float64); ok && budget > 0 {
+					openAIReq["extra_body"] = map[string]interface{}{
+						"google": map[string]interface{}{
+							"thinking_config": map[string]interface{}{
+								"thinking_budget": int(budget),
+							},
+						},
+					}
+					slog.Debug("translated Anthropic thinking to Gemini thinking_config",
+						"session_id", session["id"],
+						"thinking_budget", int(budget))
+				}
+			}
+			// "adaptive" or unknown type: omit thinking_config, let Gemini use its default
+		}
 	}
 
 	messageCount := 0
