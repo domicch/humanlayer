@@ -832,7 +832,7 @@ function SessionTableInner({
                       </div>
                     )}
                   </TableCell>
-                  <TableCell>{session.model || <CircleOff className="w-4 h-4" />}</TableCell>
+                  <TableCell>{(session.proxyEnabled && session.proxyModelOverride) ? session.proxyModelOverride : session.model || <CircleOff className="w-4 h-4" />}</TableCell>
                   <TableCell>
                     <Tooltip>
                       <TooltipTrigger asChild>
