@@ -265,6 +265,11 @@ func transformSingleMessage(anthropicMsg map[string]interface{}) map[string]inte
 							"arguments": mustMarshalJSON(block["input"]),
 						},
 					}
+					// Pass thought_signature back to Gemini in the expected nested path.
+					// Vertex AI uses extra_content.google.thought_signature on tool_calls.
+					if sig, ok := block["thought_signature"].(string); ok && sig != "" {
+						setThoughtSigOnToolCall(toolCall, sig)
+					}
 					toolCalls = append(toolCalls, toolCall)
 				case "tool_result":
 					// Handle tool results (convert to tool response)
@@ -320,12 +325,18 @@ func transformOpenAIToAnthropic(message map[string]interface{}, finishReason str
 						_ = json.Unmarshal([]byte(args), &input)
 					}
 
-					content = append(content, map[string]interface{}{
+					toolUseBlock := map[string]interface{}{
 						"type":  "tool_use",
 						"id":    toolCall["id"],
 						"name":  function["name"],
 						"input": input,
-					})
+					}
+					// Preserve thought_signature so Claude Code can echo it back.
+					// Vertex AI returns it nested at extra_content.google.thought_signature.
+					if sig := thoughtSigFromToolCall(toolCall); sig != "" {
+						toolUseBlock["thought_signature"] = sig
+					}
+					content = append(content, toolUseBlock)
 				}
 			}
 		}

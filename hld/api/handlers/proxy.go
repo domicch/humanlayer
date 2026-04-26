@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -27,6 +28,14 @@ type ProxyHandler struct {
 	store             store.ConversationStore
 	httpClient        *http.Client
 	googleTokenSource oauth2.TokenSource // nil if ADC not available
+
+	// thoughtSigsMu guards thoughtSigs.
+	thoughtSigsMu sync.Mutex
+	// thoughtSigs caches thought_signature values returned by Gemini thinking-enabled
+	// models. Key is "sessionID:toolCallID". Gemini requires these signatures on
+	// every subsequent turn; caching them server-side means we can inject them even
+	// if the client (Claude Code) strips unknown fields from tool_use blocks.
+	thoughtSigs map[string]string
 }
 
 // getGoogleProject returns the GCP project ID for Vertex AI.
@@ -97,6 +106,7 @@ func NewProxyHandler(sessionManager session.SessionManager, store store.Conversa
 		sessionManager: sessionManager,
 		store:          store,
 		httpClient:     &http.Client{},
+		thoughtSigs:    make(map[string]string),
 	}
 	creds, err := google.FindDefaultCredentials(context.Background(),
 		"https://www.googleapis.com/auth/cloud-platform")
@@ -109,6 +119,88 @@ func NewProxyHandler(sessionManager session.SessionManager, store store.Conversa
 			"location", getGoogleLocation(""))
 	}
 	return handler
+}
+
+// storeThoughtSig caches a thought_signature for a tool call so it can be
+// re-injected into future Vertex AI requests regardless of whether the client
+// preserved the field.
+func (h *ProxyHandler) storeThoughtSig(sessionID, toolCallID, sig string) {
+	h.thoughtSigsMu.Lock()
+	h.thoughtSigs[sessionID+":"+toolCallID] = sig
+	h.thoughtSigsMu.Unlock()
+}
+
+// thoughtSigFromToolCall extracts a thought_signature from a Vertex AI tool_call
+// object. Vertex AI nests it at extra_content.google.thought_signature.
+func thoughtSigFromToolCall(toolCall map[string]interface{}) string {
+	if ec, ok := toolCall["extra_content"].(map[string]interface{}); ok {
+		if g, ok := ec["google"].(map[string]interface{}); ok {
+			if sig, ok := g["thought_signature"].(string); ok {
+				return sig
+			}
+		}
+	}
+	return ""
+}
+
+// setThoughtSigOnToolCall writes a thought_signature into the correct Vertex AI
+// location: extra_content.google.thought_signature.
+func setThoughtSigOnToolCall(toolCall map[string]interface{}, sig string) {
+	ec, ok := toolCall["extra_content"].(map[string]interface{})
+	if !ok {
+		ec = map[string]interface{}{}
+		toolCall["extra_content"] = ec
+	}
+	g, ok := ec["google"].(map[string]interface{})
+	if !ok {
+		g = map[string]interface{}{}
+		ec["google"] = g
+	}
+	g["thought_signature"] = sig
+}
+
+// injectThoughtSigs iterates every assistant message in the OpenAI-format
+// request body and adds any cached thought_signature to tool_calls that are
+// missing one. This is the server-side safety net for Gemini thinking models.
+func (h *ProxyHandler) injectThoughtSigs(sessionID string, reqBody map[string]interface{}) {
+	messages, ok := reqBody["messages"].([]interface{})
+	if !ok {
+		return
+	}
+	h.thoughtSigsMu.Lock()
+	defer h.thoughtSigsMu.Unlock()
+	for _, m := range messages {
+		msg, ok := m.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if msg["role"] != "assistant" {
+			continue
+		}
+		toolCalls, ok := msg["tool_calls"].([]interface{})
+		if !ok {
+			continue
+		}
+		for _, tc := range toolCalls {
+			toolCall, ok := tc.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			id, ok := toolCall["id"].(string)
+			if !ok || id == "" {
+				continue
+			}
+			if thoughtSigFromToolCall(toolCall) != "" {
+				continue // already present
+			}
+			if cached, ok := h.thoughtSigs[sessionID+":"+id]; ok && cached != "" {
+				setThoughtSigOnToolCall(toolCall, cached)
+				slog.Debug("injected cached thought_signature",
+					"session_id", sessionID,
+					"tool_call_id", id)
+			}
+		}
+	}
 }
 
 // setAuthHeaders sets the appropriate authentication headers based on the target URL and session
@@ -331,6 +423,14 @@ func (h *ProxyHandler) ProxyAnthropicRequest(c *gin.Context) {
 		forwardBytes, _ = json.Marshal(requestBody)
 	}
 
+	// Vertex AI: inject any server-cached thought_signatures into outgoing tool_calls.
+	// This is the safety net for when the client (Claude Code) strips unknown fields
+	// from tool_use blocks in the conversation history.
+	if strings.Contains(targetURL, "aiplatform.googleapis.com") && needsTransform {
+		h.injectThoughtSigs(sessionID, requestBody)
+		forwardBytes, _ = json.Marshal(requestBody)
+	}
+
 	// Vertex AI: force non-streaming to upstream. We'll convert the response back
 	// to Anthropic SSE format if the client originally requested streaming.
 	emitSSEToClient := false
@@ -406,6 +506,12 @@ func (h *ProxyHandler) handleNonStreamingProxy(c *gin.Context, sessionID string,
 
 		// Make request
 		requestStart := time.Now()
+		// Log outgoing request body for Vertex AI to observe thought_signature handling.
+		if strings.Contains(url, "aiplatform.googleapis.com") {
+			slog.Debug("outgoing Vertex AI request body",
+				"session_id", sessionID,
+				"body", string(body))
+		}
 		slog.Info("sending upstream request",
 			"session_id", sessionID,
 			"url", url,
@@ -518,6 +624,12 @@ func (h *ProxyHandler) handleNonStreamingProxy(c *gin.Context, sessionID string,
 	// Transform response if needed
 	if needsTransform && resp.StatusCode == 200 {
 		transformStart := time.Now()
+		// Log raw Vertex AI response for thought_signature debugging.
+		if strings.Contains(url, "aiplatform.googleapis.com") {
+			slog.Debug("raw Vertex AI response body",
+				"session_id", sessionID,
+				"body", string(respBody))
+		}
 		var openAIResp map[string]interface{}
 		if err := json.Unmarshal(respBody, &openAIResp); err == nil {
 			// Extract message, finish_reason, and usage from OpenAI response
@@ -526,6 +638,26 @@ func (h *ProxyHandler) handleNonStreamingProxy(c *gin.Context, sessionID string,
 				message, _ := choice["message"].(map[string]interface{})
 				finishReason, _ := choice["finish_reason"].(string)
 				usage, _ := openAIResp["usage"].(map[string]interface{})
+
+				// Cache thought_signatures from Gemini tool calls so we can
+				// re-inject them on future turns even if the client strips them.
+				// Vertex AI nests the signature at extra_content.google.thought_signature
+				// on each tool_call object. For parallel calls, only the first tool_call
+				// in the response receives a signature; the rest have none.
+				if toolCalls, ok := message["tool_calls"].([]interface{}); ok {
+					for _, tc := range toolCalls {
+						if toolCall, ok := tc.(map[string]interface{}); ok {
+							if id, ok := toolCall["id"].(string); ok && id != "" {
+								if sig := thoughtSigFromToolCall(toolCall); sig != "" {
+									h.storeThoughtSig(sessionID, id, sig)
+									slog.Debug("cached thought_signature",
+										"session_id", sessionID,
+										"tool_call_id", id)
+								}
+							}
+						}
+					}
+				}
 
 				anthResp := transformOpenAIToAnthropic(message, finishReason, usage)
 
@@ -653,15 +785,21 @@ func (h *ProxyHandler) emitAnthropicSSE(c *gin.Context, anthResp map[string]inte
 			toolID, _ := blockMap["id"].(string)
 			toolName, _ := blockMap["name"].(string)
 			input, _ := blockMap["input"].(map[string]interface{})
+			contentBlock := map[string]interface{}{
+				"type":  "tool_use",
+				"id":    toolID,
+				"name":  toolName,
+				"input": map[string]interface{}{},
+			}
+			// Include thought_signature so Claude Code stores and echoes it back on
+			// the next turn — Gemini rejects requests that drop this field.
+			if sig, ok := blockMap["thought_signature"].(string); ok && sig != "" {
+				contentBlock["thought_signature"] = sig
+			}
 			writeEvent("content_block_start", map[string]interface{}{
-				"type":  "content_block_start",
-				"index": idx,
-				"content_block": map[string]interface{}{
-					"type":  "tool_use",
-					"id":    toolID,
-					"name":  toolName,
-					"input": map[string]interface{}{},
-				},
+				"type":          "content_block_start",
+				"index":         idx,
+				"content_block": contentBlock,
 			})
 			if len(input) > 0 {
 				inputJSON, _ := json.Marshal(input)
