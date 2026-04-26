@@ -56,17 +56,36 @@ func getGoogleProject() string {
 	return creds.QuotaProjectID
 }
 
+// modelsRequiringGlobal lists Gemini models only available in the global region.
+var modelsRequiringGlobal = []string{
+	"gemini-3",
+	"gemini-3.1",
+}
+
 // getGoogleLocation returns the GCP region for Vertex AI.
-// Defaults to us-central1 if GOOGLE_CLOUD_LOCATION is not set.
-func getGoogleLocation() string {
+// Always returns "global" for models that are only available there (Gemini 3+).
+// Otherwise respects GOOGLE_CLOUD_LOCATION env var, defaulting to "global".
+func getGoogleLocation(model string) string {
+	for _, prefix := range modelsRequiringGlobal {
+		if strings.Contains(model, prefix) {
+			return "global"
+		}
+	}
 	if l := os.Getenv("GOOGLE_CLOUD_LOCATION"); l != "" {
 		return l
 	}
-	return "us-central1"
+	return "global"
 }
 
 // buildVertexAIURL constructs the Vertex AI OpenAI-compatible chat completions endpoint.
+// For the global location the hostname has no region prefix.
 func buildVertexAIURL(project, location string) string {
+	if location == "global" {
+		return fmt.Sprintf(
+			"https://aiplatform.googleapis.com/v1beta1/projects/%s/locations/global/endpoints/openapi/chat/completions",
+			project,
+		)
+	}
 	return fmt.Sprintf(
 		"https://%s-aiplatform.googleapis.com/v1beta1/projects/%s/locations/%s/endpoints/openapi/chat/completions",
 		location, project, location,
@@ -87,7 +106,7 @@ func NewProxyHandler(sessionManager session.SessionManager, store store.Conversa
 		handler.googleTokenSource = creds.TokenSource
 		slog.Info("Google ADC initialized for Gemini proxy support",
 			"project", getGoogleProject(),
-			"location", getGoogleLocation())
+			"location", getGoogleLocation(""))
 	}
 	return handler
 }
@@ -213,6 +232,10 @@ func (h *ProxyHandler) ProxyAnthropicRequest(c *gin.Context) {
 		return
 	}
 
+	// Save original stream flag before any modification — we need this to know
+	// whether to emit SSE back to the client even when we force non-streaming upstream.
+	originalStream, _ := requestBody["stream"].(bool)
+
 	// Determine target URL based on session config
 	var targetURL string
 	var needsTransform bool
@@ -245,7 +268,7 @@ func (h *ProxyHandler) ProxyAnthropicRequest(c *gin.Context) {
 	} else if session.ProxyEnabled && h.googleTokenSource != nil {
 		// Gemini via Vertex AI: proxy enabled but no explicit base URL → use ADC
 		project := getGoogleProject()
-		location := getGoogleLocation()
+		location := getGoogleLocation(session.ProxyModelOverride)
 		if project == "" {
 			slog.Error("GOOGLE_CLOUD_PROJECT not set and quota_project_id not found in ADC",
 				"session_id", sessionID)
@@ -286,18 +309,37 @@ func (h *ProxyHandler) ProxyAnthropicRequest(c *gin.Context) {
 			"model", requestBody["model"])
 	}
 
+	// Vertex AI-specific fixups after transformation
+	if strings.Contains(targetURL, "aiplatform.googleapis.com") {
+		// Move thinking config from extra_body.google.thinking_config to top-level
+		// thinking_config, which is the format Vertex AI actually expects.
+		if extraBody, ok := requestBody["extra_body"].(map[string]interface{}); ok {
+			if google, ok := extraBody["google"].(map[string]interface{}); ok {
+				if thinkingConfig, ok := google["thinking_config"].(map[string]interface{}); ok {
+					requestBody["thinking_config"] = thinkingConfig
+					slog.Debug("moved thinking_config to top level for Vertex AI",
+						"session_id", sessionID)
+				}
+			}
+			delete(requestBody, "extra_body")
+		}
+	}
+
 	// Marshal back to bytes for forwarding
 	forwardBytes := bodyBytes
 	if needsTransform {
 		forwardBytes, _ = json.Marshal(requestBody)
 	}
 
-	// Vertex AI: force non-streaming (SSE format transform not yet implemented)
+	// Vertex AI: force non-streaming to upstream. We'll convert the response back
+	// to Anthropic SSE format if the client originally requested streaming.
+	emitSSEToClient := false
 	if strings.Contains(targetURL, "aiplatform.googleapis.com") {
-		if stream, _ := requestBody["stream"].(bool); stream {
-			slog.Info("forcing non-streaming for Vertex AI proxy (SSE transform TODO)",
+		if stream, _ := requestBody["stream"].(bool); stream || originalStream {
+			slog.Info("forcing non-streaming for Vertex AI upstream; will emit SSE to client",
 				"session_id", sessionID)
 			requestBody["stream"] = false
+			emitSSEToClient = originalStream
 			if needsTransform {
 				forwardBytes, _ = json.Marshal(requestBody)
 			}
@@ -318,7 +360,7 @@ func (h *ProxyHandler) ProxyAnthropicRequest(c *gin.Context) {
 	if stream {
 		h.handleStreamingProxy(c, sessionID, targetURL, forwardBytes, needsTransform)
 	} else {
-		h.handleNonStreamingProxy(c, sessionID, targetURL, forwardBytes, needsTransform)
+		h.handleNonStreamingProxy(c, sessionID, targetURL, forwardBytes, needsTransform, emitSSEToClient)
 	}
 
 	slog.Info("proxy request completed",
@@ -326,7 +368,7 @@ func (h *ProxyHandler) ProxyAnthropicRequest(c *gin.Context) {
 		"total_duration_ms", time.Since(startTime).Milliseconds())
 }
 
-func (h *ProxyHandler) handleNonStreamingProxy(c *gin.Context, sessionID string, url string, body []byte, needsTransform bool) {
+func (h *ProxyHandler) handleNonStreamingProxy(c *gin.Context, sessionID string, url string, body []byte, needsTransform bool, emitSSE bool) {
 	handlerStart := time.Now()
 	slog.Debug("starting non-streaming proxy",
 		"session_id", sessionID,
@@ -486,11 +528,20 @@ func (h *ProxyHandler) handleNonStreamingProxy(c *gin.Context, sessionID string,
 				usage, _ := openAIResp["usage"].(map[string]interface{})
 
 				anthResp := transformOpenAIToAnthropic(message, finishReason, usage)
-				respBody, _ = json.Marshal(anthResp)
 
 				slog.Debug("response transformed",
 					"session_id", sessionID,
 					"transform_duration_ms", time.Since(transformStart).Milliseconds())
+
+				if emitSSE {
+					h.emitAnthropicSSE(c, anthResp)
+					slog.Info("non-streaming proxy completed (SSE emit)",
+						"session_id", sessionID,
+						"total_duration_ms", time.Since(handlerStart).Milliseconds())
+					return
+				}
+
+				respBody, _ = json.Marshal(anthResp)
 			}
 		} else {
 			slog.Warn("failed to parse OpenAI response for transformation",
@@ -506,6 +557,142 @@ func (h *ProxyHandler) handleNonStreamingProxy(c *gin.Context, sessionID string,
 		"session_id", sessionID,
 		"total_duration_ms", time.Since(handlerStart).Milliseconds(),
 		"response_size", len(respBody))
+}
+
+// emitAnthropicSSE converts a complete Anthropic JSON response into the SSE event
+// stream format that Claude Code expects when it sends stream:true. This is needed
+// because Vertex AI non-streaming responses must be re-wrapped as SSE for the client.
+func (h *ProxyHandler) emitAnthropicSSE(c *gin.Context, anthResp map[string]interface{}) {
+	c.Header("Content-Type", "text/event-stream")
+	c.Header("Cache-Control", "no-cache")
+	c.Header("Connection", "keep-alive")
+	c.Header("X-Accel-Buffering", "no")
+
+	flusher, ok := c.Writer.(http.Flusher)
+	if !ok {
+		data, _ := json.Marshal(anthResp)
+		c.Data(200, "application/json", data)
+		return
+	}
+
+	id, _ := anthResp["id"].(string)
+	stopReason, _ := anthResp["stop_reason"].(string)
+	usage, _ := anthResp["usage"].(map[string]interface{})
+	content, _ := anthResp["content"].([]interface{})
+
+	inputTokens := 0
+	outputTokens := 0
+	if usage != nil {
+		if v, ok := usage["input_tokens"].(int); ok {
+			inputTokens = v
+		}
+		if v, ok := usage["output_tokens"].(int); ok {
+			outputTokens = v
+		}
+	}
+
+	writeEvent := func(event string, data interface{}) {
+		b, _ := json.Marshal(data)
+		fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", event, b)
+		flusher.Flush()
+	}
+
+	writeEvent("message_start", map[string]interface{}{
+		"type": "message_start",
+		"message": map[string]interface{}{
+			"id":            id,
+			"type":          "message",
+			"role":          "assistant",
+			"content":       []interface{}{},
+			"model":         "proxy-model",
+			"stop_reason":   nil,
+			"stop_sequence": nil,
+			"usage": map[string]interface{}{
+				"input_tokens":  inputTokens,
+				"output_tokens": 1,
+			},
+		},
+	})
+
+	writeEvent("ping", map[string]interface{}{"type": "ping"})
+
+	for idx, block := range content {
+		blockMap, ok := block.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		blockType, _ := blockMap["type"].(string)
+
+		switch blockType {
+		case "text":
+			text, _ := blockMap["text"].(string)
+			writeEvent("content_block_start", map[string]interface{}{
+				"type":  "content_block_start",
+				"index": idx,
+				"content_block": map[string]interface{}{
+					"type": "text",
+					"text": "",
+				},
+			})
+			if text != "" {
+				writeEvent("content_block_delta", map[string]interface{}{
+					"type":  "content_block_delta",
+					"index": idx,
+					"delta": map[string]interface{}{
+						"type": "text_delta",
+						"text": text,
+					},
+				})
+			}
+			writeEvent("content_block_stop", map[string]interface{}{
+				"type":  "content_block_stop",
+				"index": idx,
+			})
+
+		case "tool_use":
+			toolID, _ := blockMap["id"].(string)
+			toolName, _ := blockMap["name"].(string)
+			input, _ := blockMap["input"].(map[string]interface{})
+			writeEvent("content_block_start", map[string]interface{}{
+				"type":  "content_block_start",
+				"index": idx,
+				"content_block": map[string]interface{}{
+					"type":  "tool_use",
+					"id":    toolID,
+					"name":  toolName,
+					"input": map[string]interface{}{},
+				},
+			})
+			if len(input) > 0 {
+				inputJSON, _ := json.Marshal(input)
+				writeEvent("content_block_delta", map[string]interface{}{
+					"type":  "content_block_delta",
+					"index": idx,
+					"delta": map[string]interface{}{
+						"type":         "input_json_delta",
+						"partial_json": string(inputJSON),
+					},
+				})
+			}
+			writeEvent("content_block_stop", map[string]interface{}{
+				"type":  "content_block_stop",
+				"index": idx,
+			})
+		}
+	}
+
+	writeEvent("message_delta", map[string]interface{}{
+		"type": "message_delta",
+		"delta": map[string]interface{}{
+			"stop_reason":   stopReason,
+			"stop_sequence": nil,
+		},
+		"usage": map[string]interface{}{
+			"output_tokens": outputTokens,
+		},
+	})
+
+	writeEvent("message_stop", map[string]interface{}{"type": "message_stop"})
 }
 
 func (h *ProxyHandler) handleStreamingProxy(c *gin.Context, sessionID string, url string, body []byte, needsTransform bool) {

@@ -434,20 +434,26 @@ function ModelSelectorContent({
               <SelectContent>
                 <SelectGroup>
                   <SelectLabel>Stable (GA)</SelectLabel>
+                  <SelectItem value="google/gemini-2.0-flash-001">gemini-2.0-flash-001</SelectItem>
+                  <SelectItem value="google/gemini-2.0-flash-lite-001">gemini-2.0-flash-lite-001</SelectItem>
                   <SelectItem value="google/gemini-2.5-pro">gemini-2.5-pro</SelectItem>
                   <SelectItem value="google/gemini-2.5-flash">gemini-2.5-flash</SelectItem>
                   <SelectItem value="google/gemini-2.5-flash-lite">gemini-2.5-flash-lite</SelectItem>
                 </SelectGroup>
                 <SelectGroup>
                   <SelectLabel>Preview</SelectLabel>
-                  <SelectItem value="google/gemini-3.1-pro-preview">gemini-3.1-pro-preview</SelectItem>
-                  <SelectItem value="google/gemini-3.1-pro-preview-customtools">
-                    gemini-3.1-pro-preview-customtools
+                  <SelectItem value="google/gemini-2.5-computer-use-preview-10-2025">
+                    gemini-2.5-computer-use-preview-10-2025
                   </SelectItem>
-                  <SelectItem value="google/gemini-3.1-flash-lite-preview">
-                    gemini-3.1-flash-lite-preview
+                  <SelectItem value="google/gemini-2.5-flash-lite-preview-09-2025">
+                    gemini-2.5-flash-lite-preview-09-2025
                   </SelectItem>
+                  <SelectItem value="google/gemini-2.5-flash-image">gemini-2.5-flash-image</SelectItem>
+                  <SelectItem value="google/gemini-3-pro-image-preview">gemini-3-pro-image-preview</SelectItem>
                   <SelectItem value="google/gemini-3-flash-preview">gemini-3-flash-preview</SelectItem>
+                  <SelectItem value="google/gemini-3.1-flash-lite-preview">gemini-3.1-flash-lite-preview</SelectItem>
+                  <SelectItem value="google/gemini-3.1-flash-image-preview">gemini-3.1-flash-image-preview</SelectItem>
+                  <SelectItem value="google/gemini-3.1-pro-preview">gemini-3.1-pro-preview</SelectItem>
                 </SelectGroup>
               </SelectContent>
             </Select>

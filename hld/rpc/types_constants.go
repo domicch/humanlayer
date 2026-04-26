@@ -83,22 +83,31 @@ func ParseDecision(s string) (Decision, error) {
 
 // ModelContextLimits defines the context window size for each model.
 // For Gemini models (used via the proxy), the key matches the proxy_model_override
-// value (e.g. "google/gemini-2.5-pro"). All current Gemini 2.5/3.x models
-// advertise a 1 048 576-token input window.
+// value (e.g. "google/gemini-2.5-pro"). All Gemini models advertise a 1 048 576-token input window.
 var ModelContextLimits = map[string]int{
 	// Default for all models (Anthropic input token limit: 200k - 32k output reserved = 168k)
 	"default": 168000,
 
-	// Gemini 2.5 GA models (Vertex AI OpenAI-compatible endpoint prefix: "google/")
+	// Gemini 2.0 GA models
+	"google/gemini-2.0-flash-001":      1048576,
+	"google/gemini-2.0-flash-lite-001": 1048576,
+
+	// Gemini 2.5 GA models
 	"google/gemini-2.5-pro":        1048576,
 	"google/gemini-2.5-flash":      1048576,
 	"google/gemini-2.5-flash-lite": 1048576,
 
-	// Gemini 3.x preview models
-	"google/gemini-3.1-pro-preview":                1048576,
-	"google/gemini-3.1-pro-preview-customtools":    1048576,
-	"google/gemini-3.1-flash-lite-preview":         1048576,
-	"google/gemini-3-flash-preview":                1048576,
+	// Gemini 2.5 preview models
+	"google/gemini-2.5-computer-use-preview-10-2025": 1048576,
+	"google/gemini-2.5-flash-lite-preview-09-2025":   1048576,
+	"google/gemini-2.5-flash-image":                  1048576,
+
+	// Gemini 3 preview models
+	"google/gemini-3-pro-image-preview":    1048576,
+	"google/gemini-3-flash-preview":        1048576,
+	"google/gemini-3.1-flash-lite-preview": 1048576,
+	"google/gemini-3.1-flash-image-preview": 1048576,
+	"google/gemini-3.1-pro-preview":        1048576,
 }
 
 // GetModelContextLimit returns the context limit for a given model.

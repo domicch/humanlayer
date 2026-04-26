@@ -5,6 +5,17 @@
 2. Make sure the UI is running: `cd humanlayer-wui && bun run dev`
 3. Ensure you have slash commands in `.claude/commands/` directory
 
+## Build hld dev
+cd /Users/dominicchan/workspace/dominic.chan/humanlayer/humanlayer/hld/cmd/hld
+go build -o /Users/dominicchan/workspace/dominic.chan/humanlayer/humanlayer/hld/hld-dev .
+
+## run hld dev
+cd /Users/dominicchan/workspace/dominic.chan/humanlayer/humanlayer && \
+HUMANLAYER_DAEMON_SOCKET=/tmp/humanlayer-dev.sock \
+HUMANLAYER_DATABASE_PATH=/tmp/humanlayer-dev.db \
+HUMANLAYER_DAEMON_HTTP_PORT=7778 \
+  ./hld/hld-dev --debug
+
 ## Test Cases
 
 ### Test 1: Existing Draft with ID
