@@ -1,3 +1,5 @@
+DAEMON_DEV_HTTP_PORT ?= 7778
+
 .PHONY: setup
 setup: ## Set up the repository with all dependencies and builds
 	hack/setup_repo.sh
@@ -334,12 +336,14 @@ wui-ticket:
 .PHONY: daemon-dev
 daemon-dev: daemon-dev-build
 	@mkdir -p ~/.humanlayer/logs
+	@pkill -f "hld-dev" 2>/dev/null || true
+	@rm -f ~/.humanlayer/daemon-dev.sock
 	$(eval TIMESTAMP := $(shell date +%Y-%m-%d-%H-%M-%S))
 	@echo "Starting dev daemon with database: ~/.humanlayer/daemon-dev.db"
 	echo "$(TIMESTAMP) starting dev daemon in $$(pwd)" > ~/.humanlayer/logs/daemon-dev-$(TIMESTAMP).log
 	cd hld && HUMANLAYER_DATABASE_PATH=~/.humanlayer/daemon-dev.db \
 		HUMANLAYER_DAEMON_SOCKET=~/.humanlayer/daemon-dev.sock \
-		HUMANLAYER_DAEMON_HTTP_PORT=0 \
+		HUMANLAYER_DAEMON_HTTP_PORT=$(DAEMON_DEV_HTTP_PORT) \
 		HUMANLAYER_DAEMON_VERSION_OVERRIDE=$$(git branch --show-current) \
 		./run-with-logging.sh ~/.humanlayer/logs/daemon-dev-$(TIMESTAMP).log ./hld-dev
 
@@ -352,9 +356,15 @@ ifdef POSTHOG
 		VITE_PUBLIC_POSTHOG_KEY=phc_de6RVF0G7CkTzv2UvxHddSk7nfFnE5QWD7KmZV5KfSo \
 		VITE_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com \
 		HUMANLAYER_DAEMON_SOCKET=~/.humanlayer/daemon-dev.sock \
+		HUMANLAYER_WUI_AUTOLAUNCH_DAEMON=false \
+		HUMANLAYER_DAEMON_HTTP_PORT=$(DAEMON_DEV_HTTP_PORT) \
 		bun run tauri dev
 else
-	cd humanlayer-wui && HUMANLAYER_DAEMON_SOCKET=~/.humanlayer/daemon-dev.sock bun run tauri dev
+	cd humanlayer-wui && \
+		HUMANLAYER_DAEMON_SOCKET=~/.humanlayer/daemon-dev.sock \
+		HUMANLAYER_WUI_AUTOLAUNCH_DAEMON=false \
+		HUMANLAYER_DAEMON_HTTP_PORT=$(DAEMON_DEV_HTTP_PORT) \
+		bun run tauri dev
 endif
 
 # Run Storybook for WUI component development
@@ -389,12 +399,20 @@ codelayer-dev: daemon-dev-build ## Run CodeLayer in development mode. Use POSTHO
 	else \
 		echo "==========================================" && \
 		echo "Starting default dev environment" && \
-		echo "WUI will auto-launch and manage daemon" && \
+		echo "Daemon HTTP port: $(DAEMON_DEV_HTTP_PORT)" && \
 		echo "Socket: ~/.humanlayer/daemon-dev.sock" && \
 		echo "Database: ~/.humanlayer/daemon-dev.db" && \
 		echo "(use TICKET=ENG-XXXX for isolated instance)" && \
 		echo "==========================================" && \
-		$(MAKE) wui-dev POSTHOG=$(POSTHOG); \
+		$(MAKE) daemon-dev & \
+		daemon_pid=$$! && \
+		sleep 2 && \
+		$(MAKE) wui-dev POSTHOG=$(POSTHOG) & \
+		wui_pid=$$! && \
+		echo "Started daemon PID: $$daemon_pid" && \
+		echo "Started WUI PID: $$wui_pid" && \
+		wait $$wui_pid && \
+		kill $$daemon_pid 2>/dev/null; \
 	fi
 
 # Test port allocation for a ticket

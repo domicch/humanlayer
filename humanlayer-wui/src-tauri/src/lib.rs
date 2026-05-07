@@ -602,6 +602,28 @@ pub fn run() {
                 });
             } else {
                 log::info!("[Tauri] Daemon auto-launch disabled by environment variable");
+                // Still call start_daemon to populate daemon manager with external port info.
+                // launch_or_connect_daemon already handles HUMANLAYER_WUI_AUTOLAUNCH_DAEMON=false
+                // by reading HUMANLAYER_DAEMON_HTTP_PORT and storing it without spawning a process.
+                let app_handle_clone = app.app_handle().clone();
+                let daemon_manager_for_external = daemon_manager.clone();
+                tauri::async_runtime::spawn(async move {
+                    let is_dev = cfg!(debug_assertions);
+                    match daemon_manager_for_external
+                        .start_daemon(&app_handle_clone, is_dev, None)
+                        .await
+                    {
+                        Ok(info) => {
+                            log::info!(
+                                "[Tauri] External daemon info initialized for port {}",
+                                info.port
+                            );
+                        }
+                        Err(e) => {
+                            log::error!("[Tauri] Failed to initialize external daemon info: {e}");
+                        }
+                    }
+                });
             }
 
             Ok(())
